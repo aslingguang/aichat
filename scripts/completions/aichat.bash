@@ -17,14 +17,14 @@ _aichat() {
 
     case "${cmd}" in
         aichat)
-            opts="-m -r -s -a -e -c -f -S -h -V --model --prompt --role --session --empty-session --save-session --agent --agent-variable --rag --rebuild-rag --macro --serve --execute --code --file --no-stream --dry-run --info --sync-models --list-models --list-roles --list-sessions --list-agents --list-rags --list-macros --help --version"
+            opts="-m -r -s -a -e -c -f -S -h -V --model --set-default-model --update-models --update-all-models --delete-model --sync-models --list-models --add-provider --update-provider --delete-provider --list-providers --session --temp-session --ts --empty-session --save-session --update-session --delete-session --list-sessions --role --add-role --update-role --delete-role --list-roles --agent --agent-variable --delete-agent-data --list-agents --rag --rebuild-rag --delete-rag --list-rags --macro --delete-macro --list-macros --language --set-language --completions --prompt --file --execute --code --no-stream --dry-run --info --serve --help --version"
             if [[ ${cur} == -* || ${cword} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
 
             case "${prev}" in
-                -m|--model)
+                -m|--model|--set-default-model|--delete-model)
                     COMPREPLY=($(compgen -W "$("$1" --list-models)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
@@ -33,29 +33,42 @@ _aichat() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                -r|--role)
+                -r|--role|--update-role|--delete-role)
                     COMPREPLY=($(compgen -W "$("$1" --list-roles)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
-                -s|--session)
+                -s|--session|--update-session|--delete-session)
                     COMPREPLY=($(compgen -W "$("$1" --list-sessions)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
-                -a|--agent)
+                -a|--agent|--delete-agent-data)
                     COMPREPLY=($(compgen -W "$("$1" --list-agents)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
-                -R|--rag)
+                --rag|--delete-rag)
                     COMPREPLY=($(compgen -W "$("$1" --list-rags)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
-                --macro)
+                --macro|--delete-macro)
                     COMPREPLY=($(compgen -W "$("$1" --list-macros)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
+                    return 0
+                    ;;
+                --update-models|--update-provider|--delete-provider)
+                    COMPREPLY=($(compgen -W "$("$1" --list-providers)" -- "${cur}"))
+                    __ltrim_colon_completions "$cur"
+                    return 0
+                    ;;
+                --language|--set-language)
+                    COMPREPLY=($(compgen -W "en zh auto" -- "${cur}"))
+                    return 0
+                    ;;
+                --completions)
+                    COMPREPLY=($(compgen -W "pwsh bash zsh" -- "${cur}"))
                     return 0
                     ;;
                 -f|--file)

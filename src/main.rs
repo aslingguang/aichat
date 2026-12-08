@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod function;
 mod i18n;
+mod picker;
 mod rag;
 mod render;
 mod repl;
@@ -15,7 +16,8 @@ extern crate log;
 
 use crate::cli::Cli;
 use crate::client::{
-    call_chat_completions, call_chat_completions_streaming, list_models, ModelType,
+    call_chat_completions, call_chat_completions_streaming, list_client_names, list_models,
+    ModelType,
 };
 use crate::config::{
     ensure_parent_exists, list_agents, load_env_file, macro_execute, Config, GlobalConfig, Input,
@@ -27,7 +29,6 @@ use crate::repl::Repl;
 use crate::utils::*;
 
 use anyhow::{bail, Result};
-use clap::Parser;
 use inquire::Text;
 use parking_lot::RwLock;
 use simplelog::{format_description, ConfigBuilder, LevelFilter, SimpleLogger, WriteLogger};
@@ -38,7 +39,41 @@ async fn main() -> Result<()> {
     load_env_file()?;
     i18n::init_startup_lang();
     let cli = Cli::parse_localized();
-    let text = cli.text()?;
+    if let Some(shell) = &cli.completions {
+        print_completions(shell)?;
+        return Ok(());
+    }
+    let info_flag = cli.info
+        || cli.sync_models
+        || cli.update_models.is_some()
+        || cli.update_all_models
+        || cli.delete_model.is_some()
+        || cli.set_default_model.is_some()
+        || cli.add_provider.is_some()
+        || cli.update_provider.is_some()
+        || cli.delete_provider.is_some()
+        || cli.list_providers
+        || cli.update_session.is_some()
+        || cli.delete_session.is_some()
+        || !cli.add_role.is_empty()
+        || cli.update_role.is_some()
+        || cli.delete_role.is_some()
+        || cli.delete_agent_data.is_some()
+        || cli.delete_rag.is_some()
+        || cli.delete_macro.is_some()
+        || cli.set_language.is_some()
+        || !cli.pick.is_empty()
+        || cli.list_models
+        || cli.list_roles
+        || cli.list_agents
+        || cli.list_rags
+        || cli.list_macros
+        || cli.list_sessions;
+    let text = if info_flag || cli.serve.is_some() {
+        None
+    } else {
+        cli.text()?
+    };
     let working_mode = if cli.serve.is_some() {
         WorkingMode::Serve
     } else if text.is_none() && cli.file.is_empty() {
@@ -46,17 +81,6 @@ async fn main() -> Result<()> {
     } else {
         WorkingMode::Cmd
     };
-    let info_flag = cli.info
-        || cli.sync_models
-        || cli.update_models.is_some()
-        || cli.set_default_model.is_some()
-        || cli.set_language.is_some()
-        || cli.list_models
-        || cli.list_roles
-        || cli.list_agents
-        || cli.list_rags
-        || cli.list_macros
-        || cli.list_sessions;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Some(ref lang) = cli.language {
@@ -75,39 +99,121 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()> {
+async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result<()> {
     let abort_signal = create_abort_signal();
+
+    if !cli.pick.is_empty() {
+        let kind = &cli.pick[0];
+        let query = cli.pick.get(1).map(|s| s.as_str());
+        if let Some(value) = config.read().pick_item(kind, query)? {
+            println!("{value}");
+            return Ok(());
+        }
+        std::process::exit(1);
+    }
 
     if cli.sync_models {
         let url = config.read().sync_models_url();
         return Config::sync_models(&url, abort_signal.clone()).await;
     }
 
+    if cli.list_providers {
+        println!("{}", list_client_names(&config.read()).join("\n"));
+        return Ok(());
+    }
+
     let mut handled_management_cmd = false;
+    let mut reload_config = false;
+
     if let Some(lang_arg) = &cli.set_language {
         Config::set_default_language(lang_arg.as_deref())?;
         handled_management_cmd = true;
     }
-    if let Some(target_client) = &cli.update_models {
+    if let Some(provider_arg) = &cli.add_provider {
+        Config::add_provider(&config, provider_arg.as_deref()).await?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
+    if let Some(provider_arg) = &cli.update_provider {
+        Config::update_provider(&config, provider_arg.as_deref(), abort_signal.clone()).await?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
+    if let Some(provider_arg) = &cli.delete_provider {
+        Config::delete_provider(&config, provider_arg.as_deref())?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
+    if cli.update_all_models || cli.update_models.is_some() {
+        let target_client = cli.update_models.as_ref().and_then(|v| v.as_deref());
         Config::update_models(
             &config,
-            target_client.as_deref(),
-            cli.all,
+            target_client,
+            cli.update_all_models,
             abort_signal.clone(),
         )
         .await?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
+    if let Some(model_arg) = &cli.delete_model {
+        Config::delete_models(&config, model_arg.as_deref())?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
+    if reload_config {
         let refreshed = Config::init(WorkingMode::Cmd, true).await?;
         *config.write() = refreshed;
         if let Some(ref lang) = cli.language {
             set_lang(resolve_lang_value(lang)?);
         }
-        handled_management_cmd = true;
     }
     if let Some(model_arg) = &cli.set_default_model {
         Config::set_default_model(&config, model_arg.as_deref())?;
         handled_management_cmd = true;
     }
-    if handled_management_cmd && !cli.list_models && !cli.info {
+    if let Some(session_arg) = &cli.delete_session {
+        Config::delete_session(&config, session_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(session_arg) = &cli.update_session {
+        Config::update_session(&config, session_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if !cli.add_role.is_empty() {
+        Config::add_role(&cli.add_role[0], &cli.add_role[1])?;
+        handled_management_cmd = true;
+    }
+    if let Some(role_arg) = &cli.update_role {
+        config.read().update_role(role_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(role_arg) = &cli.delete_role {
+        Config::delete_role(role_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(agent_arg) = &cli.delete_agent_data {
+        Config::delete_agent_data(agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(rag_arg) = &cli.delete_rag {
+        Config::delete_rag(rag_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(macro_arg) = &cli.delete_macro {
+        Config::delete_macro(macro_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+
+    if handled_management_cmd
+        && !cli.list_models
+        && !cli.list_roles
+        && !cli.list_sessions
+        && !cli.list_agents
+        && !cli.list_rags
+        && !cli.list_macros
+        && !cli.info
+    {
         return Ok(());
     }
 
@@ -120,6 +226,11 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     if cli.list_roles {
         let roles = Config::list_roles(true).join("\n");
         println!("{roles}");
+        return Ok(());
+    }
+    if cli.list_sessions {
+        let sessions = config.read().list_sessions().join("\n");
+        println!("{sessions}");
         return Ok(());
     }
     if cli.list_agents {
@@ -138,11 +249,75 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         return Ok(());
     }
 
+    // Resolve no-arg flags into interactive picker selections
+    if let Some(None) = &cli.model {
+        match config.read().pick_item("model", None)? {
+            Some(v) => cli.model = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+    if let Some(None) = &cli.role {
+        match config.read().pick_item("role", None)? {
+            Some(v) => cli.role = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+    if cli.temp_session {
+        cli.session = Some(None);
+    } else if let Some(None) = &cli.session {
+        let has_sessions = !config.read().list_all_session_names().is_empty();
+        if has_sessions {
+            match config.read().pick_item("session", None)? {
+                Some(v) => cli.session = Some(Some(v)),
+                None => return Ok(()),
+            }
+        } else {
+            if !*IS_STDOUT_TERMINAL {
+                bail!(
+                    "{}",
+                    tr(
+                        "No existing sessions. Pass `--session <NAME>` or `--temp-session`.",
+                        "暂无已保存的会话。请指定 `--session <NAME>` 或使用 `--temp-session`。"
+                    )
+                );
+            }
+            let new_name = Text::new(tr(
+                "No existing sessions. Enter new session name (leave empty for temp session):",
+                "暂无历史会话，请输入新会话名称（直接回车开启临时会话）：",
+            ))
+            .prompt()?;
+            let trimmed = new_name.trim();
+            if trimmed.is_empty() {
+                cli.session = Some(None);
+            } else {
+                cli.session = Some(Some(trimmed.to_string()));
+            }
+        }
+    }
+    if let Some(None) = &cli.agent {
+        match config.read().pick_item("agent", None)? {
+            Some(v) => cli.agent = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+    if let Some(None) = &cli.rag {
+        match config.read().pick_item("rag", None)? {
+            Some(v) => cli.rag = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+    if let Some(None) = &cli.macro_name {
+        match config.read().pick_item("macro", None)? {
+            Some(v) => cli.macro_name = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+
     if cli.dry_run {
         config.write().dry_run = true;
     }
 
-    if let Some(agent) = &cli.agent {
+    if let Some(Some(agent)) = &cli.agent {
         let session = cli.session.as_ref().map(|v| match v {
             Some(v) => v.as_str(),
             None => TEMP_SESSION_NAME,
@@ -162,7 +337,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     } else {
         if let Some(prompt) = &cli.prompt {
             config.write().use_prompt(prompt)?;
-        } else if let Some(name) = &cli.role {
+        } else if let Some(Some(name)) = &cli.role {
             config.write().use_role(name)?;
         } else if cli.execute {
             config.write().use_role(SHELL_ROLE)?;
@@ -174,16 +349,11 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
                 .write()
                 .use_session(session.as_ref().map(|v| v.as_str()))?;
         }
-        if let Some(rag) = &cli.rag {
+        if let Some(Some(rag)) = &cli.rag {
             Config::use_rag(&config, Some(rag), abort_signal.clone()).await?;
         }
     }
-    if cli.list_sessions {
-        let sessions = config.read().list_sessions().join("\n");
-        println!("{sessions}");
-        return Ok(());
-    }
-    if let Some(model_id) = &cli.model {
+    if let Some(Some(model_id)) = &cli.model {
         config.write().set_model(model_id)?;
     }
     if cli.no_stream {
@@ -210,7 +380,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
             return Ok(());
         }
     }
-    if let Some(name) = &cli.macro_name {
+    if let Some(Some(name)) = &cli.macro_name {
         macro_execute(&config, name, text.as_deref(), abort_signal.clone()).await?;
         return Ok(());
     }
@@ -397,6 +567,21 @@ async fn create_input(
         bail!("{}", tr("No input", "没有输入内容"));
     }
     Ok(input)
+}
+
+fn print_completions(shell: &str) -> Result<()> {
+    let script = match shell.to_ascii_lowercase().as_str() {
+        "pwsh" | "powershell" => include_str!("../scripts/completions/aichat.ps1"),
+        "bash" => include_str!("../scripts/completions/aichat.bash"),
+        "zsh" => include_str!("../scripts/completions/aichat.zsh"),
+        _ => bail!(
+            "{} '{shell}'. {}",
+            tr("Unsupported shell", "不支持的 Shell 类型"),
+            tr("Supported: pwsh, bash, zsh", "支持：pwsh, bash, zsh")
+        ),
+    };
+    print!("{script}");
+    Ok(())
 }
 
 fn setup_logger(is_serve: bool) -> Result<()> {

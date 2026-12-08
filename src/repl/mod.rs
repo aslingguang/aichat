@@ -12,6 +12,7 @@ use crate::config::{
     StateFlags,
 };
 use crate::i18n::tr;
+use crate::picker::{run_picker, PickerItem, PickerOptions};
 use crate::render::render_error;
 use crate::utils::{
     abortable_run_with_spinner, create_abort_signal, dimmed_text, set_text, temp_file, AbortSignal,
@@ -32,7 +33,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", "显示此帮助指南", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", "显示系统与配置信息", AssertState::pass()),
@@ -199,9 +200,27 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
             AssertState::pass(),
         ),
         ReplCommand::new(
-            ".regenerate",
-            "Regenerate last response",
+            ".retry",
+            "Retry last response",
             "重新生成上一条回复",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".undo",
+            "Undo last turn and edit its prompt",
+            "撤销上一轮对话并将问题填回编辑框",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".rewind",
+            "Rewind session to an earlier turn",
+            "回退多轮对话（交互选择目标问题）",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".clear",
+            "Clear entire session",
+            "清空当前整个会话",
             AssertState::pass(),
         ),
         ReplCommand::new(".copy", "Copy last response", "复制上一条回复", AssertState::pass()),
@@ -266,11 +285,14 @@ impl Repl {
                 Ok(Signal::Success(line)) => {
                     self.abort_signal.reset();
                     match run_repl_command(&self.config, self.abort_signal.clone(), &line).await {
-                        Ok(exit) => {
-                            if exit {
-                                break;
+                        Ok(ReplAction::Exit) => break,
+                        Ok(ReplAction::Prefill(text)) => {
+                            if !text.is_empty() {
+                                self.editor
+                                    .run_edit_commands(&[EditCommand::InsertString(text)]);
                             }
                         }
+                        Ok(ReplAction::Continue) => {}
                         Err(err) => {
                             render_error(err);
                             println!()
@@ -420,11 +442,18 @@ impl Validator for ReplValidator {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplAction {
+    Continue,
+    Exit,
+    Prefill(String),
+}
+
 pub async fn run_repl_command(
     config: &GlobalConfig,
     abort_signal: AbortSignal,
     mut line: &str,
-) -> Result<bool> {
+) -> Result<ReplAction> {
     if let Ok(Some(captures)) = MULTILINE_RE.captures(line) {
         if let Some(text_match) = captures.get(1) {
             line = text_match.as_str();
@@ -682,7 +711,7 @@ pub async fn run_repl_command(
                 input.set_continue_output(&output);
                 ask(config, abort_signal.clone(), input, true).await?;
             }
-            ".regenerate" => {
+            ".retry" | ".regenerate" => {
                 let LastMessage { mut input, .. } = match config
                     .read()
                     .last_message
@@ -691,10 +720,93 @@ pub async fn run_repl_command(
                     .cloned()
                 {
                     Some(v) => v,
-                    None => bail!("Unable to regenerate the response"),
+                    None => bail!(
+                        "{}",
+                        tr("Unable to retry the response", "无法重新生成上一条回复")
+                    ),
                 };
                 input.set_regenerate();
                 ask(config, abort_signal.clone(), input, true).await?;
+            }
+            ".undo" => {
+                let question = config.write().undo_session()?;
+                println!(
+                    "✓ {}",
+                    tr(
+                        "Undid the last turn; prompt restored to input box.",
+                        "已撤销上一轮对话，问题已填入编辑框。"
+                    )
+                );
+                if !config.read().macro_flag {
+                    println!();
+                }
+                return Ok(ReplAction::Prefill(question));
+            }
+            ".rewind" => {
+                let turns = config.read().session_turns()?;
+                if turns.is_empty() {
+                    bail!(
+                        "{}",
+                        tr(
+                            "No turns to rewind in current session.",
+                            "当前会话没有可回退的对话。"
+                        )
+                    );
+                }
+                let items: Vec<PickerItem> = turns
+                    .iter()
+                    .map(|t| {
+                        let single: String =
+                            t.question.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let snippet: String = single.chars().take(60).collect();
+                        let ellipsis = if single.chars().count() > 60 {
+                            "..."
+                        } else {
+                            ""
+                        };
+                        PickerItem {
+                            value: t.msg_idx.to_string(),
+                            label: format!("#{} {snippet}{ellipsis}", t.turn_number),
+                            search_secondary: format!("{}\n{}", t.question, t.answer_preview),
+                            detail: String::new(),
+                            preview: format!(
+                                "{}:\n{}\n\n{}:\n{}",
+                                tr("Question", "问题"),
+                                t.question,
+                                tr("Answer", "回答"),
+                                t.answer_preview
+                            ),
+                        }
+                    })
+                    .collect();
+
+                let selected = run_picker(
+                    &items,
+                    PickerOptions {
+                        title: tr(
+                            "Select a turn to rewind to (this turn and later turns will be removed)",
+                            "选择要回退到的提问（该轮及之后的对话将被移除）",
+                        )
+                        .to_string(),
+                        initial_query: String::new(),
+                        enable_search_modes: false,
+                        show_preview: true,
+                    },
+                )?;
+
+                if let Some(idx_str) = selected {
+                    let msg_idx: usize = idx_str.parse()?;
+                    let (question, removed) = config.write().rewind_session(msg_idx)?;
+                    println!(
+                        "✓ {} ({removed} {}).",
+                        tr("Rewound session; prompt restored to input box", "已回退会话，问题已填入编辑框"),
+                        tr("turn(s) removed", "轮对话已移除")
+                    );
+                    if !config.read().macro_flag {
+                        println!();
+                    }
+                    return Ok(ReplAction::Prefill(question));
+                }
             }
             ".set" => match args {
                 Some(args) => {
@@ -753,12 +865,13 @@ pub async fn run_repl_command(
                 }
                 Some(_) => unknown_command()?,
                 None => {
-                    return Ok(true);
+                    return Ok(ReplAction::Exit);
                 }
             },
             ".clear" => match args {
-                Some("messages") => {
-                    bail!("Use '.empty session' instead");
+                None | Some("session") | Some("messages") => {
+                    config.write().empty_session()?;
+                    println!("✓ {}", tr("Session cleared.", "已清空当前会话。"));
                 }
                 _ => unknown_command()?,
             },
@@ -774,7 +887,7 @@ pub async fn run_repl_command(
         println!();
     }
 
-    Ok(false)
+    Ok(ReplAction::Continue)
 }
 
 #[async_recursion::async_recursion]

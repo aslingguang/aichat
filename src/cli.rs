@@ -15,51 +15,144 @@ use std::io::{stdin, Read};
     disable_version_flag = true
 )]
 pub struct Cli {
-    /// Select a LLM model
-    #[clap(short, long)]
-    pub model: Option<String>,
-    /// Use the system prompt
+    // ---- Model Options ----
+    /// Select a LLM model (interactive if omitted)
+    #[clap(short, long, value_name = "MODEL")]
+    pub model: Option<Option<String>>,
+    /// Set and save the default chat model to config.yaml (interactive if omitted)
+    #[clap(long, value_name = "MODEL")]
+    pub set_default_model: Option<Option<String>>,
+    /// Update live models for a provider (interactive multi-select if omitted)
+    #[clap(long, value_name = "PROVIDER")]
+    pub update_models: Option<Option<String>>,
+    /// Update live models for all configured providers
     #[clap(long)]
-    pub prompt: Option<String>,
-    /// Select a role
-    #[clap(short, long)]
-    pub role: Option<String>,
-    /// Start or join a session
-    #[clap(short = 's', long)]
+    pub update_all_models: bool,
+    /// Delete configured model(s) from config.yaml (interactive if omitted)
+    #[clap(long, value_name = "MODEL")]
+    pub delete_model: Option<Option<String>>,
+    /// Sync built-in provider models from remote models.yaml
+    #[clap(long)]
+    pub sync_models: bool,
+    /// List all available chat models
+    #[clap(long)]
+    pub list_models: bool,
+
+    // ---- Provider Options ----
+    /// Add a new API provider and models to config.yaml (interactive if omitted)
+    #[clap(long, value_name = "TYPE")]
+    pub add_provider: Option<Option<String>>,
+    /// Update an existing provider configuration (interactive if omitted)
+    #[clap(long, value_name = "PROVIDER")]
+    pub update_provider: Option<Option<String>>,
+    /// Delete configured provider(s) from config.yaml (interactive if omitted)
+    #[clap(long, value_name = "PROVIDER")]
+    pub delete_provider: Option<Option<String>>,
+    /// List all configured provider names
+    #[clap(long)]
+    pub list_providers: bool,
+
+    // ---- Session Options ----
+    /// Start or join a session (interactive if omitted)
+    #[clap(short = 's', long, value_name = "SESSION")]
     pub session: Option<Option<String>>,
+    /// Start a temporary session
+    #[clap(long, alias = "ts")]
+    pub temp_session: bool,
     /// Ensure the session is empty
     #[clap(long)]
     pub empty_session: bool,
     /// Ensure the new conversation is saved to the session
     #[clap(long)]
     pub save_session: bool,
-    /// Start a agent
-    #[clap(short = 'a', long)]
-    pub agent: Option<String>,
+    /// Update a session's name or model (interactive if omitted)
+    #[clap(long, value_name = "SESSION")]
+    pub update_session: Option<Option<String>>,
+    /// Delete saved session(s) (interactive if omitted)
+    #[clap(long, value_name = "SESSION")]
+    pub delete_session: Option<Option<String>>,
+    /// List all sessions
+    #[clap(long)]
+    pub list_sessions: bool,
+
+    // ---- Role Options ----
+    /// Select a role (interactive if omitted)
+    #[clap(short, long, value_name = "ROLE")]
+    pub role: Option<Option<String>>,
+    /// Create a new role: --add-role <ROLE> <TEXT>
+    #[clap(long, value_names = ["ROLE", "TEXT"], num_args = 2)]
+    pub add_role: Vec<String>,
+    /// Update a role's name or prompt (interactive if omitted)
+    #[clap(long, value_name = "ROLE")]
+    pub update_role: Option<Option<String>>,
+    /// Delete custom role(s) (interactive if omitted)
+    #[clap(long, value_name = "ROLE")]
+    pub delete_role: Option<Option<String>>,
+    /// List all roles
+    #[clap(long)]
+    pub list_roles: bool,
+
+    // ---- Agent Options ----
+    /// Start an agent (interactive if omitted)
+    #[clap(short = 'a', long, value_name = "AGENT")]
+    pub agent: Option<Option<String>>,
     /// Set agent variables
     #[clap(long, value_names = ["NAME", "VALUE"], num_args = 2)]
     pub agent_variable: Vec<String>,
-    /// Start a RAG
+    /// Delete agent data (interactive if omitted)
+    #[clap(long, value_name = "AGENT")]
+    pub delete_agent_data: Option<Option<String>>,
+    /// List all agents
     #[clap(long)]
-    pub rag: Option<String>,
+    pub list_agents: bool,
+
+    // ---- RAG Options ----
+    /// Start a RAG (interactive if omitted)
+    #[clap(long, value_name = "RAG")]
+    pub rag: Option<Option<String>>,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,
-    /// Execute a macro
+    /// Delete RAG(s) (interactive if omitted)
+    #[clap(long, value_name = "RAG")]
+    pub delete_rag: Option<Option<String>>,
+    /// List all RAGs
+    #[clap(long)]
+    pub list_rags: bool,
+
+    // ---- Macro Options ----
+    /// Execute a macro (interactive if omitted)
     #[clap(long = "macro", value_name = "MACRO")]
-    pub macro_name: Option<String>,
-    /// Serve the LLM API and WebAPP
-    #[clap(long, value_name = "ADDRESS")]
-    pub serve: Option<Option<String>>,
+    pub macro_name: Option<Option<String>>,
+    /// Delete macro(s) (interactive if omitted)
+    #[clap(long, value_name = "MACRO")]
+    pub delete_macro: Option<Option<String>>,
+    /// List all macros
+    #[clap(long)]
+    pub list_macros: bool,
+
+    // ---- Language & General Options ----
+    /// Temporarily set display language (en, zh, auto)
+    #[clap(long, value_name = "LANG")]
+    pub language: Option<String>,
+    /// Set and save default display language (en, zh, auto) to config.yaml
+    #[clap(long, value_name = "LANG")]
+    pub set_language: Option<Option<String>>,
+    /// Generate shell completion script (pwsh, bash, zsh)
+    #[clap(long, value_name = "SHELL")]
+    pub completions: Option<String>,
+    /// Use the system prompt
+    #[clap(long)]
+    pub prompt: Option<String>,
+    /// Include files, directories, or URLs
+    #[clap(short = 'f', long, value_name = "FILE")]
+    pub file: Vec<String>,
     /// Execute commands in natural language
     #[clap(short = 'e', long)]
     pub execute: bool,
     /// Output code only
     #[clap(short = 'c', long)]
     pub code: bool,
-    /// Include files, directories, or URLs
-    #[clap(short = 'f', long, value_name = "FILE")]
-    pub file: Vec<String>,
     /// Turn off stream mode
     #[clap(short = 'S', long)]
     pub no_stream: bool,
@@ -69,42 +162,14 @@ pub struct Cli {
     /// Display information
     #[clap(long)]
     pub info: bool,
-    /// Sync models updates
-    #[clap(long)]
-    pub sync_models: bool,
-    /// Update available models from configured APIs into config.yaml
-    #[clap(long, value_name = "CLIENT")]
-    pub update_models: Option<Option<String>>,
-    /// Sync all fetched models without interactive selection (with --update-models)
-    #[clap(long)]
-    pub all: bool,
-    /// Set and save the default chat model to config.yaml
-    #[clap(long, value_name = "MODEL")]
-    pub set_default_model: Option<Option<String>>,
-    /// Temporarily set display language (en, zh, auto)
-    #[clap(long, value_name = "LANG")]
-    pub language: Option<String>,
-    /// Set and save default display language (en, zh, auto) to config.yaml
-    #[clap(long, value_name = "LANG")]
-    pub set_language: Option<Option<String>>,
-    /// List all available chat models
-    #[clap(long)]
-    pub list_models: bool,
-    /// List all roles
-    #[clap(long)]
-    pub list_roles: bool,
-    /// List all sessions
-    #[clap(long)]
-    pub list_sessions: bool,
-    /// List all agents
-    #[clap(long)]
-    pub list_agents: bool,
-    /// List all RAGs
-    #[clap(long)]
-    pub list_rags: bool,
-    /// List all macros
-    #[clap(long)]
-    pub list_macros: bool,
+    /// Serve the LLM API and WebAPP
+    #[clap(long, value_name = "ADDRESS")]
+    pub serve: Option<Option<String>>,
+
+    /// Internal interactive fuzzy picker for shell completion
+    #[clap(long, hide = true, value_names = ["KIND", "QUERY"], num_args = 1..=2, allow_hyphen_values = true)]
+    pub pick: Vec<String>,
+
     /// Input text
     #[clap(trailing_var_arg = true)]
     text: Vec<String>,
@@ -113,16 +178,14 @@ pub struct Cli {
 impl Cli {
     pub fn localized_command() -> Command {
         let mut cmd = Self::command()
-            .about(tr(
-                "All-in-one LLM CLI Tool",
-                "全功能大语言模型命令行工具",
-            ))
+            .about(tr("All-in-one LLM CLI Tool", "全功能大语言模型命令行工具"))
             .arg(
                 Arg::new("help")
                     .short('h')
                     .long("help")
                     .global(true)
                     .action(ArgAction::Help)
+                    .help_heading(tr("General Options", "通用选项"))
                     .help(tr("Print help", "显示帮助信息")),
             )
             .arg(
@@ -130,101 +193,305 @@ impl Cli {
                     .short('V')
                     .long("version")
                     .action(ArgAction::Version)
+                    .help_heading(tr("General Options", "通用选项"))
                     .help(tr("Print version", "显示版本信息")),
             );
 
-        let help_map: &[(&str, &str, &str)] = &[
-            ("model", "Select a LLM model", "指定本次使用的 LLM 模型"),
-            ("prompt", "Use the system prompt", "指定临时系统提示词"),
-            ("role", "Select a role", "选择一个角色"),
-            ("session", "Start or join a session", "开启或加入会话"),
-            ("empty_session", "Ensure the session is empty", "确保会话为空"),
+        let model_h = ("Model Options", "模型选项");
+        let provider_h = ("Provider Options", "供应商选项");
+        let session_h = ("Session Options", "会话选项");
+        let role_h = ("Role Options", "角色选项");
+        let agent_h = ("Agent Options", "智能体选项");
+        let rag_h = ("RAG Options", "RAG 知识库选项");
+        let macro_h = ("Macro Options", "宏选项");
+        let general_h = ("General Options", "通用选项");
+
+        let help_map: &[(&str, (&str, &str), &str, &str)] = &[
+            // Model
             (
-                "save_session",
-                "Ensure the new conversation is saved to the session",
-                "确保本次新对话保存到会话",
-            ),
-            ("agent", "Start an agent", "启动智能体 (Agent)"),
-            (
-                "agent_variable",
-                "Set agent variables",
-                "设置智能体变量",
-            ),
-            ("rag", "Start a RAG", "启用 RAG 知识库"),
-            (
-                "rebuild_rag",
-                "Rebuild the RAG to sync document changes",
-                "重建 RAG 索引以同步文档变更",
-            ),
-            ("macro_name", "Execute a macro", "执行宏命令"),
-            (
-                "serve",
-                "Serve the LLM API and WebAPP",
-                "启动兼容 LLM API 服务与 Web 界面",
+                "model",
+                model_h,
+                "Select a LLM model (interactive if omitted)",
+                "指定本次使用的 LLM 模型，未指定则进入交互选择",
             ),
             (
-                "execute",
-                "Execute commands in natural language",
-                "用自然语言生成并执行终端命令",
+                "set_default_model",
+                model_h,
+                "Set and save default chat model to config.yaml (interactive if omitted)",
+                "设置默认对话模型并保存到 config.yaml，未指定则交互选择",
             ),
-            ("code", "Output code only", "仅输出代码块内容"),
             (
-                "file",
-                "Include files, directories, or URLs",
-                "附加文件、目录或 URL 作为输入",
+                "update_models",
+                model_h,
+                "Update live models for a provider (multi-select providers if omitted)",
+                "更新指定供应商的可用模型，未指定则交互勾选要更新的供应商",
             ),
-            ("no_stream", "Turn off stream mode", "关闭流式输出模式"),
             (
-                "dry_run",
-                "Display the message without sending it",
-                "仅预览请求消息内容而不实际发送",
+                "update_all_models",
+                model_h,
+                "Update live models for all configured providers",
+                "拉取并更新所有已配置供应商的可用模型（默认全选，可取消勾选）",
             ),
-            ("info", "Display information", "显示当前配置或对象信息"),
+            (
+                "delete_model",
+                model_h,
+                "Delete configured model(s) from config.yaml (interactive if omitted)",
+                "删除指定模型，未指定则进入交互多选删除",
+            ),
             (
                 "sync_models",
+                model_h,
                 "Sync built-in provider models from remote models.yaml",
                 "从远端 models.yaml 同步内置服务商模型元数据",
             ),
             (
-                "update_models",
-                "Fetch and update live models from configured APIs into config.yaml",
-                "从已配置的 API 拉取实时可用模型并更新到 config.yaml",
+                "list_models",
+                model_h,
+                "List all available chat models",
+                "列出所有可用的对话模型",
+            ),
+            // Provider
+            (
+                "add_provider",
+                provider_h,
+                "Add a new API provider and models (interactive if omitted)",
+                "添加新的模型供应商与模型，未指定类型则交互选择",
             ),
             (
-                "all",
-                "Sync all fetched models without interactive selection (with --update-models)",
-                "配合 --update-models 使用，跳过交互勾选直接同步全部模型",
+                "update_provider",
+                provider_h,
+                "Update a provider's name, api_base, api_key, or models (interactive if omitted)",
+                "更新供应商名称、API 地址/密钥及模型（直接回车保留原值），未指定则交互选择",
             ),
             (
-                "set_default_model",
-                "Set and save the default chat model to config.yaml",
-                "设置并将默认对话模型保存到 config.yaml",
+                "delete_provider",
+                provider_h,
+                "Delete configured provider(s) from config.yaml (interactive if omitted)",
+                "删除指定模型供应商及其模型，未指定则交互选择",
             ),
+            (
+                "list_providers",
+                provider_h,
+                "List all configured provider names",
+                "列出所有已配置的模型供应商",
+            ),
+            // Session
+            (
+                "session",
+                session_h,
+                "Start or join a session (interactive if omitted; creates new if none exist)",
+                "开启或加入会话，未指定则交互选择（无历史会话时引导新建）",
+            ),
+            (
+                "temp_session",
+                session_h,
+                "Start a temporary session (alias: --ts)",
+                "开启临时会话（别名：--ts）",
+            ),
+            (
+                "empty_session",
+                session_h,
+                "Ensure the session is empty",
+                "确保会话为空",
+            ),
+            (
+                "save_session",
+                session_h,
+                "Ensure the new conversation is saved to the session",
+                "确保本次新对话保存到会话",
+            ),
+            (
+                "update_session",
+                session_h,
+                "Update a session's name or model (interactive if omitted)",
+                "更新指定会话的名称或模型，未指定则交互选择",
+            ),
+            (
+                "delete_session",
+                session_h,
+                "Delete saved session(s) (interactive if omitted)",
+                "删除会话，未指定则交互多选删除",
+            ),
+            (
+                "list_sessions",
+                session_h,
+                "List all sessions",
+                "列出所有会话",
+            ),
+            // Role
+            (
+                "role",
+                role_h,
+                "Select a role (interactive if omitted)",
+                "选择指定角色，未指定则交互选择",
+            ),
+            (
+                "add_role",
+                role_h,
+                "Create a new role: --add-role <ROLE> <TEXT>",
+                "创建新角色：--add-role <角色名> <角色提示词>",
+            ),
+            (
+                "update_role",
+                role_h,
+                "Update a role's name or prompt (interactive if omitted)",
+                "更新指定角色名及提示词内容，未指定则交互选择",
+            ),
+            (
+                "delete_role",
+                role_h,
+                "Delete custom role(s) (interactive if omitted)",
+                "删除指定自定义角色，未指定则交互多选删除",
+            ),
+            (
+                "list_roles",
+                role_h,
+                "List all roles",
+                "列出所有角色",
+            ),
+            // Agent
+            (
+                "agent",
+                agent_h,
+                "Start an agent (interactive if omitted)",
+                "启动智能体 (Agent)，未指定则交互选择",
+            ),
+            (
+                "agent_variable",
+                agent_h,
+                "Set agent variables",
+                "设置智能体变量",
+            ),
+            (
+                "delete_agent_data",
+                agent_h,
+                "Delete agent data (interactive if omitted)",
+                "删除智能体数据，未指定则交互选择",
+            ),
+            (
+                "list_agents",
+                agent_h,
+                "List all agents",
+                "列出所有智能体",
+            ),
+            // RAG
+            (
+                "rag",
+                rag_h,
+                "Start a RAG (interactive if omitted)",
+                "启用 RAG 知识库，未指定则交互选择",
+            ),
+            (
+                "rebuild_rag",
+                rag_h,
+                "Rebuild the RAG to sync document changes",
+                "重建 RAG 索引以同步文档变更",
+            ),
+            (
+                "delete_rag",
+                rag_h,
+                "Delete RAG(s) (interactive if omitted)",
+                "删除指定 RAG 知识库，未指定则交互选择",
+            ),
+            (
+                "list_rags",
+                rag_h,
+                "List all RAGs",
+                "列出所有 RAG 知识库",
+            ),
+            // Macro
+            (
+                "macro_name",
+                macro_h,
+                "Execute a macro (interactive if omitted)",
+                "执行宏命令，未指定则交互选择",
+            ),
+            (
+                "delete_macro",
+                macro_h,
+                "Delete macro(s) (interactive if omitted)",
+                "删除指定宏，未指定则交互选择",
+            ),
+            (
+                "list_macros",
+                macro_h,
+                "List all macros",
+                "列出所有宏",
+            ),
+            // General
             (
                 "language",
+                general_h,
                 "Temporarily set display language (en, zh, auto)",
                 "临时指定界面显示语言（en、zh、auto）",
             ),
             (
                 "set_language",
+                general_h,
                 "Set and save default display language (en, zh, auto) to config.yaml",
                 "设置并将默认显示语言（en、zh、auto）保存到 config.yaml",
             ),
             (
-                "list_models",
-                "List all available chat models",
-                "列出所有可用的对话模型",
+                "completions",
+                general_h,
+                "Generate shell completion script (pwsh, bash, zsh)",
+                "生成 Shell 自动补全脚本（pwsh、bash、zsh）",
             ),
-            ("list_roles", "List all roles", "列出所有角色"),
-            ("list_sessions", "List all sessions", "列出所有会话"),
-            ("list_agents", "List all agents", "列出所有智能体"),
-            ("list_rags", "List all RAGs", "列出所有 RAG 知识库"),
-            ("list_macros", "List all macros", "列出所有宏"),
-            ("text", "Input text", "输入文本内容"),
+            (
+                "prompt",
+                general_h,
+                "Use the system prompt",
+                "指定临时系统提示词",
+            ),
+            (
+                "file",
+                general_h,
+                "Include files, directories, or URLs",
+                "附加文件、目录或 URL 作为输入",
+            ),
+            (
+                "execute",
+                general_h,
+                "Execute commands in natural language",
+                "用自然语言生成并执行终端命令",
+            ),
+            (
+                "code",
+                general_h,
+                "Output code only",
+                "仅输出代码块内容",
+            ),
+            (
+                "no_stream",
+                general_h,
+                "Turn off stream mode",
+                "关闭流式输出模式",
+            ),
+            (
+                "dry_run",
+                general_h,
+                "Display the message without sending it",
+                "仅预览请求消息内容而不实际发送",
+            ),
+            (
+                "info",
+                general_h,
+                "Display information",
+                "显示当前配置或对象信息",
+            ),
+            (
+                "serve",
+                general_h,
+                "Serve the LLM API and WebAPP",
+                "启动兼容 LLM API 服务与 Web 界面",
+            ),
+            ("text", general_h, "Input text", "输入文本内容"),
         ];
 
-        for &(id, en, zh) in help_map {
-            cmd = cmd.mut_arg(id, |arg| arg.help(tr(en, zh)));
+        for &(id, (h_en, h_zh), en, zh) in help_map {
+            cmd = cmd.mut_arg(id, |arg| {
+                arg.help(tr(en, zh)).help_heading(tr(h_en, h_zh))
+            });
         }
 
         cmd
@@ -282,50 +549,54 @@ mod tests {
     use crate::i18n::{current_lang, set_lang, Lang};
 
     #[test]
-    fn test_cli_localization_and_flags() {
+    fn test_cli_grouped_help_and_unified_flags() {
         let prev = current_lang();
 
         set_lang(Lang::En);
         let help_en = Cli::localized_command().render_help().to_string();
-        assert!(help_en.contains("--update-models"));
-        assert!(help_en.contains("--all"));
-        assert!(help_en.contains("--set-default-model"));
-        assert!(help_en.contains("--language"));
-        assert!(help_en.contains("--set-language"));
+        assert!(help_en.contains("Model Options"));
+        assert!(help_en.contains("Provider Options"));
+        assert!(help_en.contains("Session Options"));
+        assert!(help_en.contains("Role Options"));
+        assert!(help_en.contains("--update-all-models"));
+        assert!(help_en.contains("--delete-model"));
+        assert!(help_en.contains("--update-provider"));
+        assert!(help_en.contains("--delete-provider"));
+        assert!(help_en.contains("--temp-session"));
+        assert!(help_en.contains("--add-role"));
+        assert!(!help_en.contains("--select-session"));
+        assert!(!help_en.contains("--select-model"));
 
         set_lang(Lang::Zh);
         let help_zh = Cli::localized_command().render_help().to_string();
-        assert!(help_zh.contains("拉取实时可用模型"));
-        assert!(help_zh.contains("设置并将默认对话模型保存到"));
-        assert!(help_zh.contains("设置并将默认显示语言"));
+        assert!(help_zh.contains("模型选项"));
+        assert!(help_zh.contains("供应商选项"));
+        assert!(help_zh.contains("会话选项"));
+        assert!(help_zh.contains("角色选项"));
 
         let matches = Cli::localized_command()
             .try_get_matches_from([
                 "aichat",
+                "--model",
+                "--session",
+                "--ts",
+                "--role",
                 "--update-models",
                 "lmstudio",
-                "--all",
-                "--set-default-model",
-                "lmstudio:qwen2.5",
-                "--language",
-                "zh",
+                "--update-all-models",
+                "--add-role",
+                "translator",
+                "Translate into Chinese",
             ])
             .unwrap();
         let cli = Cli::from_arg_matches(&matches).unwrap();
+        assert_eq!(cli.model, Some(None));
+        assert_eq!(cli.session, Some(None));
+        assert!(cli.temp_session);
+        assert_eq!(cli.role, Some(None));
         assert_eq!(cli.update_models, Some(Some("lmstudio".to_string())));
-        assert!(cli.all);
-        assert_eq!(
-            cli.set_default_model,
-            Some(Some("lmstudio:qwen2.5".to_string()))
-        );
-        assert_eq!(cli.language, Some("zh".to_string()));
-
-        let matches_bare = Cli::localized_command()
-            .try_get_matches_from(["aichat", "--update-models", "--all"])
-            .unwrap();
-        let cli_bare = Cli::from_arg_matches(&matches_bare).unwrap();
-        assert_eq!(cli_bare.update_models, Some(None));
-        assert!(cli_bare.all);
+        assert!(cli.update_all_models);
+        assert_eq!(cli.add_role, vec!["translator", "Translate into Chinese"]);
 
         set_lang(prev);
     }

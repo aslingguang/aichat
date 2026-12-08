@@ -9,15 +9,16 @@ pub use self::input::Input;
 pub use self::role::{
     Role, RoleLike, CODE_ROLE, CREATE_TITLE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE,
 };
-use self::session::Session;
+pub use self::session::{Session, SessionTurn};
 
 use crate::client::{
     client_config_info, create_client_config, fetch_models_for_client, infer_model_data,
-    list_all_models, list_client_types, list_models, ClientConfig, MessageContentToolCalls, Model,
-    ModelType, ProviderModels, OPENAI_COMPATIBLE_PROVIDERS,
+    list_all_models, list_client_names, list_client_types, list_models, ClientConfig,
+    MessageContentToolCalls, Model, ModelType, ProviderModels, OPENAI_COMPATIBLE_PROVIDERS,
 };
 use crate::function::{FunctionDeclaration, Functions, ToolResult};
 use crate::i18n::{normalize_lang_setting, resolve_lang_value, set_lang, tr, Lang};
+use crate::picker::{run_picker, PickerItem, PickerOptions};
 use crate::rag::Rag;
 use crate::render::{MarkdownRender, RenderOptions};
 use crate::repl::{run_repl_command, split_args_text};
@@ -514,6 +515,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn read_top_level_scalar(content: &str, key: &str) -> Option<String> {
         yaml_edit::read_top_level_scalar(content, key)
     }
@@ -521,7 +523,7 @@ impl Config {
     pub async fn update_models(
         config: &GlobalConfig,
         target_client: Option<&str>,
-        sync_all: bool,
+        update_all: bool,
         abort_signal: AbortSignal,
     ) -> Result<()> {
         let config_path = Self::config_file();
@@ -534,68 +536,116 @@ impl Config {
         }
 
         let cfg_snapshot = config.read().clone();
-        let mut targets: Vec<(usize, String, ClientConfig, Vec<String>)> = Vec::new();
-        let mut all_names: Vec<String> = Vec::new();
+        let mut all_clients: Vec<(usize, String, ClientConfig, Vec<String>, bool)> = Vec::new();
 
         for (idx, client_cfg) in cfg_snapshot.clients.iter().enumerate() {
             if let Some((name, is_default_target, existing_models)) = client_config_info(client_cfg)
             {
-                all_names.push(name.clone());
-                let matched = match target_client {
-                    Some(target) => name == target,
-                    None => is_default_target,
-                };
-                if matched {
-                    targets.push((idx, name, client_cfg.clone(), existing_models));
-                }
+                all_clients.push((
+                    idx,
+                    name,
+                    client_cfg.clone(),
+                    existing_models,
+                    is_default_target,
+                ));
             }
         }
 
-        if let Some(target) = target_client {
-            if targets.is_empty() {
-                bail!(
-                    "{} '{target}'. {}: {}",
-                    tr("Client not found in config.yaml:", "config.yaml 中未找到客户端"),
-                    tr("Configured clients", "已配置的客户端"),
-                    if all_names.is_empty() {
-                        tr("(none)", "（无）").to_string()
-                    } else {
-                        all_names.join(", ")
-                    }
-                );
-            }
-        } else if targets.is_empty() {
-            println!(
-                "{}",
-                tr(
-                    "No custom/local API clients with updatable models were found. Specify a client explicitly with `aichat --update-models <CLIENT>`.",
-                    "未找到需要自动更新的自定义/本地 API 客户端。如需更新内置服务商，请显式指定：`aichat --update-models <CLIENT>`。"
-                )
-            );
-            return Ok(());
-        }
-
-        if !sync_all && !*IS_STDOUT_TERMINAL {
+        if all_clients.is_empty() {
             bail!(
                 "{}",
                 tr(
-                    "Interactive selection requires a TTY. Pass `--all` to sync all fetched models non-interactively.",
-                    "交互式勾选需要终端 TTY。非交互环境下请添加 `--all` 参数直接同步全部模型。"
+                    "No providers configured in config.yaml.",
+                    "config.yaml 中尚未配置任何模型供应商。"
                 )
             );
         }
+
+        let targets: Vec<(usize, String, ClientConfig, Vec<String>)> = if update_all {
+            let defaults: Vec<_> = all_clients
+                .iter()
+                .filter(|(_, _, _, _, is_def)| *is_def)
+                .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                .collect();
+            if defaults.is_empty() {
+                all_clients
+                    .iter()
+                    .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                    .collect()
+            } else {
+                defaults
+            }
+        } else if let Some(target) = target_client {
+            let matched: Vec<_> = all_clients
+                .iter()
+                .filter(|(_, name, _, _, _)| name == target)
+                .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                .collect();
+            if matched.is_empty() {
+                let all_names: Vec<_> = all_clients.iter().map(|(_, n, _, _, _)| n.clone()).collect();
+                bail!(
+                    "{} '{target}'. {}: {}",
+                    tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商"),
+                    tr("Configured providers", "已配置的供应商"),
+                    all_names.join(", ")
+                );
+            }
+            matched
+        } else {
+            if !*IS_STDOUT_TERMINAL {
+                bail!(
+                    "{}",
+                    tr(
+                        "Interactive provider selection requires a TTY. Use `--update-models <PROVIDER>` or `--update-all-models`.",
+                        "交互式选择供应商需要终端 TTY。请使用 `--update-models <PROVIDER>` 或 `--update-all-models`。"
+                    )
+                );
+            }
+            let provider_names: Vec<String> =
+                all_clients.iter().map(|(_, n, _, _, _)| n.clone()).collect();
+            let default_indices: Vec<usize> = all_clients
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, _, _, _, is_def))| if *is_def { Some(i) } else { None })
+                .collect();
+            let selected_names = MultiSelect::new(
+                tr(
+                    "Select provider(s) to update models (Space to toggle, Enter to confirm):",
+                    "选择要更新模型的供应商（空格勾选/取消，回车确认）：",
+                ),
+                provider_names,
+            )
+            .with_default(&default_indices)
+            .with_validator(|list: &[ListOption<&String>]| {
+                if list.is_empty() {
+                    Ok(Validation::Invalid(
+                        tr("At least one provider must be selected", "至少需要选择一个供应商")
+                            .into(),
+                    ))
+                } else {
+                    Ok(Validation::Valid)
+                }
+            })
+            .prompt()?;
+            let sel_set: HashSet<String> = selected_names.into_iter().collect();
+            all_clients
+                .into_iter()
+                .filter(|(_, name, _, _, _)| sel_set.contains(name))
+                .map(|(idx, name, cfg, models, _)| (idx, name, cfg, models))
+                .collect()
+        };
 
         let mut raw_content = read_to_string(&config_path)
             .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
         let original_content = raw_content.clone();
 
-        let single_target = target_client.is_some() && targets.len() == 1;
+        let single_target = !update_all && targets.len() == 1;
         let current_model_id = cfg_snapshot.model_id.clone();
         let mut updated_clients = 0usize;
         let mut failed_clients = 0usize;
         let mut any_default_removed = false;
 
-        for (idx, client_name, client_cfg, existing_models) in targets {
+        for (idx, client_name, client_cfg, _existing_models) in targets {
             let spinner_msg = format!(
                 "{} [{client_name}]",
                 tr("Fetching models for", "正在获取模型列表")
@@ -616,8 +666,8 @@ impl Config {
                             format!(
                                 "{} '{client_name}'",
                                 tr(
-                                    "Failed to fetch models for client",
-                                    "获取客户端模型列表失败"
+                                    "Failed to fetch models for provider",
+                                    "获取供应商模型列表失败"
                                 )
                             )
                         });
@@ -630,51 +680,26 @@ impl Config {
                 }
             };
 
-            let selected_models = if sync_all {
-                fetched_models
-            } else {
-                let existing_set: HashSet<&str> =
-                    existing_models.iter().map(|s| s.as_str()).collect();
-                let mut defaults: Vec<usize> = fetched_models
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, m)| {
-                        if existing_set.contains(m.as_str()) {
-                            Some(i)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if defaults.is_empty() && existing_models.is_empty() {
-                    defaults = (0..fetched_models.len()).collect();
-                }
-
+            let selected_models = if *IS_STDOUT_TERMINAL {
+                // Pre-select ALL fetched models by default; user may uncheck unwanted ones
+                let defaults: Vec<usize> = (0..fetched_models.len()).collect();
                 let prompt = format!(
                     "[{client_name}] {}",
                     tr(
-                        "Select models to keep/sync (Space to toggle, Enter to confirm):",
-                        "勾选要保留/同步的模型（空格切换，回车确认）："
+                        "Select models to import (all selected by default; Space to uncheck, Enter to confirm):",
+                        "勾选要导入的模型（默认全选，空格取消勾选，回车确认）："
                     )
                 );
                 let help = tr(
-                    "Type to filter, Space to select/unselect, Ctrl+R to toggle all",
-                    "输入关键字筛选，空格勾选/取消，↑↓移动，回车确认"
+                    "Type to filter, Space to toggle, Enter to confirm",
+                    "输入关键字筛选，空格勾选/取消，↑↓移动，回车确认",
                 );
                 MultiSelect::new(&prompt, fetched_models)
                     .with_default(&defaults)
                     .with_help_message(help)
-                    .with_validator(|list: &[ListOption<&String>]| {
-                        if list.is_empty() {
-                            Ok(Validation::Invalid(
-                                tr("At least one model must be selected", "至少需要选择一个模型")
-                                    .into(),
-                            ))
-                        } else {
-                            Ok(Validation::Valid)
-                        }
-                    })
                     .prompt()?
+            } else {
+                fetched_models
             };
 
             let (next_content, stats) = yaml_edit::update_client_models(
@@ -702,18 +727,10 @@ impl Config {
                 kept = stats.kept.len()
             );
             if !stats.added.is_empty() {
-                println!(
-                    "  {}: {}",
-                    tr("Added", "新增"),
-                    stats.added.join(", ")
-                );
+                println!("  {}: {}", tr("Added", "新增"), stats.added.join(", "));
             }
             if !stats.removed.is_empty() {
-                println!(
-                    "  {}: {}",
-                    tr("Removed", "移除"),
-                    stats.removed.join(", ")
-                );
+                println!("  {}: {}", tr("Removed", "移除"), stats.removed.join(", "));
             }
         }
 
@@ -747,14 +764,152 @@ impl Config {
             bail!(
                 "{}",
                 tr(
-                    "Failed to update models for all target clients.",
-                    "所有目标客户端的模型更新均失败。"
+                    "Failed to update models for all target providers.",
+                    "所有目标供应商的模型更新均失败。"
                 )
             );
         }
 
         Ok(())
     }
+
+
+    pub fn delete_models(config: &GlobalConfig, model_arg: Option<&str>) -> Result<()> {
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let cfg = config.read().clone();
+        let mut explicit_entries: Vec<(usize, String, String, String)> = Vec::new();
+        for (idx, client_cfg) in cfg.clients.iter().enumerate() {
+            if let Some((client_name, _, models)) = client_config_info(client_cfg) {
+                for m in models {
+                    let full_id = format!("{client_name}:{m}");
+                    explicit_entries.push((idx, client_name.clone(), m, full_id));
+                }
+            }
+        }
+
+        if explicit_entries.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No explicit models configured in config.yaml to delete.",
+                    "config.yaml 中没有可删除的显式模型配置。"
+                )
+            );
+        }
+
+        let to_delete_ids: HashSet<String> = match model_arg {
+            Some(target) => {
+                let exact_matches: Vec<_> = explicit_entries
+                    .iter()
+                    .filter(|(_, _, m, id)| id == target || m == target)
+                    .map(|(_, _, _, id)| id.clone())
+                    .collect();
+                if exact_matches.is_empty() {
+                    bail!(
+                        "{} '{target}'. {}",
+                        tr("Model not found in config.yaml:", "config.yaml 中未找到模型"),
+                        tr(
+                            "Run `aichat --list-models` to see available models.",
+                            "请运行 `aichat --list-models` 查看可用模型。"
+                        )
+                    );
+                }
+                exact_matches.into_iter().collect()
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive model deletion requires a TTY. Pass `--delete-model <MODEL>`.",
+                            "交互式删除模型需要终端 TTY。请使用 `--delete-model <MODEL>` 指定模型。"
+                        )
+                    );
+                }
+                let all_ids: Vec<String> =
+                    explicit_entries.iter().map(|(_, _, _, id)| id.clone()).collect();
+                let selected = MultiSelect::new(
+                    tr(
+                        "Select model(s) to delete (Space to toggle, Enter to confirm):",
+                        "选择要删除的模型（空格勾选，回车确认）：",
+                    ),
+                    all_ids,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one model must be selected", "至少需要选择一个模型")
+                                .into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?;
+                selected.into_iter().collect()
+            }
+        };
+
+        let mut raw_content = read_to_string(&config_path)?;
+        let mut by_client: IndexMap<usize, (String, Vec<String>)> = IndexMap::new();
+        for (idx, client_name, model_name, full_id) in &explicit_entries {
+            let entry = by_client
+                .entry(*idx)
+                .or_insert_with(|| (client_name.clone(), Vec::new()));
+            if !to_delete_ids.contains(full_id) {
+                entry.1.push(model_name.clone());
+            }
+        }
+
+        let mut deleted_count = 0usize;
+        for (idx, (client_name, kept_models)) in by_client {
+            let (next_content, stats) = yaml_edit::update_client_models(
+                &raw_content,
+                idx,
+                &client_name,
+                &kept_models,
+                infer_model_data,
+            )?;
+            if !stats.removed.is_empty() {
+                deleted_count += stats.removed.len();
+                raw_content = next_content;
+            }
+        }
+
+        if deleted_count > 0 {
+            yaml_edit::write_config_file(&config_path, &raw_content)?;
+            println!(
+                "✓ {} {deleted_count} {}.",
+                tr("Deleted", "已删除"),
+                tr("model(s)", "个模型")
+            );
+            if to_delete_ids.contains(&cfg.model_id) {
+                println!(
+                    "{}",
+                    warning_text(&format!(
+                        "⚠ {} '{}'. {}",
+                        tr("Current default model was deleted:", "当前默认模型已被删除："),
+                        cfg.model_id,
+                        tr(
+                            "Run `aichat --set-default-model` to set a new one.",
+                            "请运行 `aichat --set-default-model` 设置新的默认模型。"
+                        )
+                    ))
+                );
+            }
+        }
+
+        Ok(())
+    }
+
 
     pub fn set_default_model(config: &GlobalConfig, model_arg: Option<&str>) -> Result<()> {
         let config_path = Self::config_file();
@@ -834,17 +989,10 @@ impl Config {
                         )
                     );
                 }
-                let model_ids: Vec<String> = chat_models.iter().map(|m| m.id()).collect();
-                let starting_cursor = model_ids
-                    .iter()
-                    .position(|id| id == &fresh_cfg.model_id)
-                    .unwrap_or(0);
-                Select::new(
-                    tr("Select default chat model:", "选择默认对话模型："),
-                    model_ids,
-                )
-                .with_starting_cursor(starting_cursor)
-                .prompt()?
+                match fresh_cfg.pick_item("model", None)? {
+                    Some(selected) => selected,
+                    None => return Ok(()),
+                }
             }
         };
 
@@ -883,6 +1031,7 @@ impl Config {
 
         Ok(())
     }
+
 
     pub fn set_default_language(lang_arg: Option<&str>) -> Result<()> {
         let setting = match lang_arg {
@@ -956,6 +1105,934 @@ impl Config {
 
         Ok(())
     }
+
+
+    pub async fn add_provider(config: &GlobalConfig, provider_arg: Option<&str>) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Adding a provider interactively requires a terminal (TTY).",
+                    "交互式添加服务商需要终端 (TTY) 环境。"
+                )
+            );
+        }
+
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            create_config_file(&config_path).await?;
+            return Ok(());
+        }
+
+        let available_types = list_client_types();
+        let provider = match provider_arg {
+            Some(p) => {
+                if !available_types.contains(&p) {
+                    bail!(
+                        "{} '{p}'. {}: {}",
+                        tr("Unknown provider type", "未知的服务商类型"),
+                        tr("Supported types", "支持的类型"),
+                        available_types.join(", ")
+                    );
+                }
+                p
+            }
+            None => Select::new(
+                tr("API Provider (required):", "选择 API 服务商（必选）："),
+                available_types,
+            )
+            .prompt()?,
+        };
+
+        let (mut default_model, clients_json) = create_client_config(provider).await?;
+        let mut client_obj = clients_json
+            .as_array()
+            .and_then(|arr| arr.first())
+            .cloned()
+            .ok_or_else(|| anyhow!("Failed to build client config"))?;
+
+        let existing_names: HashSet<String> =
+            list_client_names(&config.read()).into_iter().collect();
+        let initial_name = client_obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .or_else(|| client_obj.get("type").and_then(|v| v.as_str()))
+            .unwrap_or(provider)
+            .to_string();
+
+        let final_name = if existing_names.contains(&initial_name) {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {} '{initial_name}' {}",
+                    tr("Client", "客户端"),
+                    tr(
+                        "already exists in config.yaml. Please enter a unique name.",
+                        "已存在于 config.yaml 中，请输入一个新的唯一名称。"
+                    )
+                ))
+            );
+            let names_for_check = existing_names.clone();
+            let unique_name = Text::new(tr(
+                "Unique Provider Name (required):",
+                "输入唯一服务商名称（必填）：",
+            ))
+            .with_validator(move |input: &str| {
+                let trimmed = input.trim();
+                if trimmed.is_empty() {
+                    Ok(Validation::Invalid(
+                        tr("This field is required", "此项为必填").into(),
+                    ))
+                } else if names_for_check.contains(trimmed) {
+                    Ok(Validation::Invalid(
+                        tr("This provider name already exists", "该名称已存在").into(),
+                    ))
+                } else {
+                    Ok(Validation::Valid)
+                }
+            })
+            .prompt()?;
+            let unique_name = unique_name.trim().replace(' ', "-");
+            client_obj["name"] = unique_name.clone().into();
+            if let Some((_, model_part)) = default_model.split_once(':') {
+                default_model = format!("{unique_name}:{model_part}");
+            } else {
+                default_model = unique_name.clone();
+            }
+            unique_name
+        } else {
+            initial_name
+        };
+
+        let raw_content = read_to_string(&config_path)
+            .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
+        let updated = yaml_edit::append_client_config(&raw_content, &client_obj)?;
+        yaml_edit::write_config_file(&config_path, &updated)?;
+
+        println!(
+            "✓ {} '{final_name}' -> '{}'.",
+            tr("Added provider", "已添加服务商"),
+            config_path.display()
+        );
+
+        let set_default_prompt = format!(
+            "{} '{default_model}'?",
+            tr(
+                "Set the new model as your default chat model:",
+                "是否将新模型设为默认对话模型："
+            )
+        );
+        let set_default = Confirm::new(&set_default_prompt)
+            .with_default(false)
+            .prompt()?;
+        if set_default {
+            let fresh_raw = read_to_string(&config_path)?;
+            let with_default =
+                yaml_edit::set_top_level_scalar(&fresh_raw, "model", &default_model)?;
+            yaml_edit::write_config_file(&config_path, &with_default)?;
+            println!(
+                "✓ {} '{default_model}'.",
+                tr("Default model set to", "已将默认模型设置为")
+            );
+        }
+
+        Ok(())
+    }
+    pub fn delete_provider(config: &GlobalConfig, provider_arg: Option<&str>) -> Result<()> {
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let cfg = config.read().clone();
+        let clients: Vec<(usize, String)> = cfg
+            .clients
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| client_config_info(c).map(|(n, _, _)| (i, n)))
+            .collect();
+        if clients.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No providers configured in config.yaml.",
+                    "config.yaml 中尚未配置任何模型供应商。"
+                )
+            );
+        }
+
+        let selected: Vec<(usize, String)> = match provider_arg {
+            Some(target) => {
+                let found: Vec<_> = clients
+                    .into_iter()
+                    .filter(|(_, name)| name == target)
+                    .collect();
+                if found.is_empty() {
+                    bail!(
+                        "{} '{target}'",
+                        tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商")
+                    );
+                }
+                found
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive provider deletion requires a TTY. Pass `--delete-provider <PROVIDER>`.",
+                            "交互式删除供应商需要终端 TTY。请使用 `--delete-provider <PROVIDER>` 指定。"
+                        )
+                    );
+                }
+                let names: Vec<String> = clients.iter().map(|(_, n)| n.clone()).collect();
+                let picked = MultiSelect::new(
+                    tr(
+                        "Select provider(s) to delete (Space to toggle, Enter to confirm):",
+                        "选择要删除的模型供应商（空格勾选，回车确认）：",
+                    ),
+                    names,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one provider must be selected", "至少需要选择一个供应商")
+                                .into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?;
+                let set: HashSet<String> = picked.into_iter().collect();
+                clients
+                    .into_iter()
+                    .filter(|(_, name)| set.contains(name))
+                    .collect()
+            }
+        };
+
+        let mut raw_content = read_to_string(&config_path)?;
+        let mut deleted_names = Vec::new();
+        // Delete from highest index down so earlier indices remain valid
+        let mut sorted = selected;
+        sorted.sort_by(|a, b| b.0.cmp(&a.0));
+        for (idx, name) in sorted {
+            raw_content = yaml_edit::delete_client_config(&raw_content, idx, &name)?;
+            deleted_names.push(name);
+        }
+        deleted_names.reverse();
+        yaml_edit::write_config_file(&config_path, &raw_content)?;
+
+        println!(
+            "✓ {}: {}",
+            tr("Deleted provider(s)", "已删除模型供应商"),
+            deleted_names.join(", ")
+        );
+
+        let default_prefix = cfg.model_id.split(':').next().unwrap_or("");
+        if deleted_names.iter().any(|n| n == default_prefix) {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {} '{}'. {}",
+                    tr("Current default model belonged to a deleted provider:", "当前默认模型所属的供应商已被删除："),
+                    cfg.model_id,
+                    tr(
+                        "Run `aichat --set-default-model` to set a new default model.",
+                        "请运行 `aichat --set-default-model` 重新设置默认模型。"
+                    )
+                ))
+            );
+        }
+
+        Ok(())
+    }
+
+    pub async fn update_provider(
+        config: &GlobalConfig,
+        provider_arg: Option<&str>,
+        abort_signal: AbortSignal,
+    ) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Updating provider interactively requires a terminal (TTY).",
+                    "更新供应商配置需要交互终端 (TTY)。"
+                )
+            );
+        }
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let cfg_snapshot = config.read().clone();
+        let clients: Vec<(usize, String)> = cfg_snapshot
+            .clients
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| client_config_info(c).map(|(n, _, _)| (i, n)))
+            .collect();
+        if clients.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No providers configured in config.yaml.",
+                    "config.yaml 中尚未配置任何模型供应商。"
+                )
+            );
+        }
+
+        let target_name = match provider_arg {
+            Some(name) => {
+                if !clients.iter().any(|(_, n)| n == name) {
+                    bail!(
+                        "{} '{name}'",
+                        tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商")
+                    );
+                }
+                name.to_string()
+            }
+            None => match cfg_snapshot.pick_item("provider", None)? {
+                Some(name) => name,
+                None => return Ok(()),
+            },
+        };
+
+        let (idx, _) = clients
+            .iter()
+            .find(|(_, n)| n == &target_name)
+            .cloned()
+            .unwrap();
+
+        let raw_content = read_to_string(&config_path)?;
+        let yaml_doc: serde_yaml::Value = serde_yaml::from_str(&raw_content)?;
+        let client_val = yaml_doc
+            .get("clients")
+            .and_then(|v| v.as_sequence())
+            .and_then(|seq| seq.get(idx));
+        let cur_api_base = client_val
+            .and_then(|v| v.get("api_base"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let cur_api_key = client_val
+            .and_then(|v| v.get("api_key"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let other_names: HashSet<String> = clients
+            .iter()
+            .filter(|(_, n)| n != &target_name)
+            .map(|(_, n)| n.clone())
+            .collect();
+
+        let new_name_input = Text::new(tr(
+            "Provider name (Enter to keep unchanged):",
+            "供应商名称（直接回车保持原状）：",
+        ))
+        .with_default(&target_name)
+        .with_validator(move |input: &str| {
+            let trimmed = input.trim();
+            if trimmed.is_empty() {
+                Ok(Validation::Invalid(
+                    tr("Name cannot be empty", "名称不能为空").into(),
+                ))
+            } else if other_names.contains(trimmed) {
+                Ok(Validation::Invalid(
+                    tr("Another provider already uses this name", "已有其他供应商使用该名称")
+                        .into(),
+                ))
+            } else {
+                Ok(Validation::Valid)
+            }
+        })
+        .prompt()?;
+        let new_name_clean = new_name_input.trim().replace(' ', "-");
+        let name_change = if new_name_clean != target_name {
+            Some(new_name_clean.as_str())
+        } else {
+            None
+        };
+
+        let mut base_prompt = Text::new(tr(
+            "API Base (Enter to keep unchanged):",
+            "API 地址（直接回车保持原状）：",
+        ));
+        if !cur_api_base.is_empty() {
+            base_prompt = base_prompt.with_default(&cur_api_base);
+        }
+        let new_api_base_input = base_prompt.prompt()?;
+        let new_api_base_trimmed = new_api_base_input.trim().to_string();
+        let api_base_change = if !new_api_base_trimmed.is_empty() && new_api_base_trimmed != cur_api_base
+        {
+            Some(new_api_base_trimmed.as_str())
+        } else {
+            None
+        };
+
+        let key_hint = if cur_api_key.is_empty() {
+            tr("(not set; leave empty to keep)", "（未设置；留空保持不变）").to_string()
+        } else {
+            format!(
+                "{} {}",
+                tr("(currently set; press Enter to keep)", "（已设置；直接回车保持原状）"),
+                mask_secret(&cur_api_key)
+            )
+        };
+        let new_api_key_input = Text::new(&format!(
+            "{} {key_hint}:",
+            tr("New API Key", "新的 API Key")
+        ))
+        .prompt()?;
+        let new_api_key_trimmed = new_api_key_input.trim().to_string();
+        let api_key_change = if !new_api_key_trimmed.is_empty() && new_api_key_trimmed != cur_api_key {
+            Some(new_api_key_trimmed.as_str())
+        } else {
+            None
+        };
+
+        let mut updated = yaml_edit::update_client_fields(
+            &raw_content,
+            idx,
+            &target_name,
+            name_change,
+            api_base_change,
+            api_key_change,
+        )?;
+
+        let final_name = name_change.unwrap_or(&target_name).to_string();
+        if let Some(renamed) = name_change {
+            if let Some((prefix, model_part)) = cfg_snapshot.model_id.split_once(':') {
+                if prefix == target_name {
+                    let new_default = format!("{renamed}:{model_part}");
+                    updated = yaml_edit::set_top_level_scalar(&updated, "model", &new_default)?;
+                }
+            }
+        }
+
+        if updated != raw_content {
+            yaml_edit::write_config_file(&config_path, &updated)?;
+            println!(
+                "✓ {} '{final_name}'.",
+                tr("Updated provider configuration", "已更新供应商配置")
+            );
+        } else {
+            println!(
+                "{}",
+                tr("Provider fields unchanged.", "供应商配置字段未修改。")
+            );
+        }
+
+        let update_models_ans = Confirm::new(tr(
+            "Fetch and update models for this provider now?",
+            "是否立即拉取并更新该供应商的模型列表？",
+        ))
+        .with_default(false)
+        .prompt()?;
+        if update_models_ans {
+            let reloaded = Self::init(WorkingMode::Cmd, true).await?;
+            *config.write() = reloaded;
+            Self::update_models(config, Some(&final_name), false, abort_signal).await?;
+        }
+
+        Ok(())
+    }
+
+    pub fn delete_session(config: &GlobalConfig, name_arg: Option<&str>) -> Result<()> {
+        let cfg = config.read();
+        let names = match name_arg {
+            Some(name) => {
+                let path = cfg.session_file(name);
+                if !path.exists() {
+                    bail!("{} '{name}'", tr("Session not found:", "未找到会话："));
+                }
+                vec![name.to_string()]
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive session deletion requires a TTY. Pass `--delete-session <SESSION>`.",
+                            "交互式删除会话需要终端 TTY。请使用 `--delete-session <SESSION>`。"
+                        )
+                    );
+                }
+                let all = cfg.list_all_session_names();
+                if all.is_empty() {
+                    bail!("{}", tr("No sessions to delete.", "没有可删除的会话。"));
+                }
+                MultiSelect::new(
+                    tr(
+                        "Select session(s) to delete (Space to toggle, Enter to confirm):",
+                        "选择要删除的会话（空格勾选，回车确认）：",
+                    ),
+                    all,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one session must be selected", "至少需要选择一个会话")
+                                .into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?
+            }
+        };
+
+        for name in &names {
+            let path = cfg.session_file(name);
+            remove_file(&path)
+                .with_context(|| format!("Failed to delete session '{}'", path.display()))?;
+        }
+        println!(
+            "✓ {}: {}",
+            tr("Deleted session(s)", "已删除会话"),
+            names.join(", ")
+        );
+        Ok(())
+    }
+
+    pub fn update_session(config: &GlobalConfig, name_arg: Option<&str>) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Updating session interactively requires a terminal (TTY).",
+                    "更新会话需要交互终端 (TTY)。"
+                )
+            );
+        }
+        let cfg = config.read();
+        let all_sessions = cfg.list_all_session_names();
+        if all_sessions.is_empty() {
+            bail!("{}", tr("No saved sessions found.", "没有找到已保存的会话。"));
+        }
+
+        let old_name = match name_arg {
+            Some(name) => {
+                let p = cfg.session_file(name);
+                if !p.exists() {
+                    bail!("{} '{name}'", tr("Session not found:", "未找到会话："));
+                }
+                name.to_string()
+            }
+            None => match cfg.pick_item("session", None)? {
+                Some(name) => name,
+                None => return Ok(()),
+            },
+        };
+
+        let old_path = cfg.session_file(&old_name);
+        let content = read_to_string(&old_path)?;
+        let mut yaml_val: serde_yaml::Value = serde_yaml::from_str(&content)?;
+        let cur_model = yaml_val
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let new_name_input = Text::new(tr(
+            "New session name (Enter to keep unchanged):",
+            "新会话名称（直接回车保持原状）：",
+        ))
+        .with_default(&old_name)
+        .with_validator(|input: &str| {
+            let t = input.trim();
+            if t.is_empty() || t == TEMP_SESSION_NAME {
+                Ok(Validation::Invalid(
+                    tr("Invalid session name", "无效的会话名称").into(),
+                ))
+            } else {
+                Ok(Validation::Valid)
+            }
+        })
+        .prompt()?;
+        let new_name = new_name_input.trim().to_string();
+
+        if new_name != old_name && cfg.session_file(&new_name).exists() {
+            bail!(
+                "{} '{new_name}'",
+                tr("A session already exists with name", "已存在同名会话")
+            );
+        }
+
+        let new_model_input = Text::new(tr(
+            "Session model (Enter to keep unchanged):",
+            "会话模型（直接回车保持原状）：",
+        ))
+        .with_default(&cur_model)
+        .prompt()?;
+        let new_model = new_model_input.trim().to_string();
+        if !new_model.is_empty() && new_model != cur_model {
+            let validated = Model::retrieve_model(&cfg, &new_model, ModelType::Chat)?;
+            if let Some(map) = yaml_val.as_mapping_mut() {
+                map.insert(
+                    serde_yaml::Value::String("model".into()),
+                    serde_yaml::Value::String(validated.id()),
+                );
+            }
+        }
+
+        let new_path = cfg.session_file(&new_name);
+        if let Some(map) = yaml_val.as_mapping_mut() {
+            if map.contains_key(serde_yaml::Value::String("path".into())) {
+                map.insert(
+                    serde_yaml::Value::String("path".into()),
+                    serde_yaml::Value::String(new_path.display().to_string()),
+                );
+            }
+        }
+
+        ensure_parent_exists(&new_path)?;
+        let out_yaml = serde_yaml::to_string(&yaml_val)?;
+        std::fs::write(&new_path, out_yaml)?;
+        if new_path != old_path && old_path.exists() {
+            let _ = remove_file(&old_path);
+        }
+
+        println!(
+            "✓ {} '{new_name}'.",
+            tr("Updated session", "已更新会话")
+        );
+        Ok(())
+    }
+
+    pub fn add_role(name: &str, prompt_text: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name == TEMP_ROLE_NAME {
+            bail!("{}", tr("Invalid role name.", "无效的角色名称。"));
+        }
+        let path = Self::role_file(name);
+        if path.exists() {
+            bail!(
+                "{} '{name}' ({})",
+                tr("Role already exists:", "角色已存在："),
+                path.display()
+            );
+        }
+        ensure_parent_exists(&path)?;
+        std::fs::write(&path, format!("{prompt_text}\n"))
+            .with_context(|| format!("Failed to write role to '{}'", path.display()))?;
+        println!(
+            "✓ {} '{name}' -> '{}'.",
+            tr("Created role", "已创建角色"),
+            path.display()
+        );
+        Ok(())
+    }
+
+    pub fn delete_role(name_arg: Option<&str>) -> Result<()> {
+        let custom_roles = Self::list_roles(false);
+        let names = match name_arg {
+            Some(name) => {
+                if !custom_roles.iter().any(|r| r == name) {
+                    if Role::list_builtin_role_names().iter().any(|r| r == name) {
+                        bail!(
+                            "{} '{name}'",
+                            tr("Cannot delete built-in role", "无法删除内置角色")
+                        );
+                    }
+                    bail!("{} '{name}'", tr("Custom role not found:", "未找到自定义角色："));
+                }
+                vec![name.to_string()]
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive role deletion requires a TTY. Pass `--delete-role <ROLE>`.",
+                            "交互式删除角色需要终端 TTY。请使用 `--delete-role <ROLE>`。"
+                        )
+                    );
+                }
+                if custom_roles.is_empty() {
+                    bail!("{}", tr("No custom roles to delete.", "没有可删除的自定义角色。"));
+                }
+                MultiSelect::new(
+                    tr(
+                        "Select custom role(s) to delete (Space to toggle, Enter to confirm):",
+                        "选择要删除的自定义角色（空格勾选，回车确认）：",
+                    ),
+                    custom_roles,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one role must be selected", "至少需要选择一个角色")
+                                .into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?
+            }
+        };
+
+        for name in &names {
+            let path = Self::role_file(name);
+            remove_file(&path)
+                .with_context(|| format!("Failed to delete role '{}'", path.display()))?;
+        }
+        println!(
+            "✓ {}: {}",
+            tr("Deleted role(s)", "已删除角色"),
+            names.join(", ")
+        );
+        Ok(())
+    }
+
+    pub fn update_role(&self, name_arg: Option<&str>) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Updating role interactively requires a terminal (TTY).",
+                    "更新角色需要交互终端 (TTY)。"
+                )
+            );
+        }
+        let custom_roles = Self::list_roles(false);
+        if custom_roles.is_empty() {
+            bail!(
+                "{}",
+                tr("No custom roles found to update.", "没有可更新的自定义角色。")
+            );
+        }
+
+        let old_name = match name_arg {
+            Some(name) => {
+                if !custom_roles.iter().any(|r| r == name) {
+                    bail!(
+                        "{} '{name}'",
+                        tr("Custom role not found:", "未找到自定义角色：")
+                    );
+                }
+                name.to_string()
+            }
+            None => {
+                let items: Vec<PickerItem> = custom_roles
+                    .iter()
+                    .map(|name| {
+                        let preview = read_to_string(Self::role_file(name)).unwrap_or_default();
+                        PickerItem {
+                            value: name.clone(),
+                            label: name.clone(),
+                            search_secondary: preview.clone(),
+                            detail: String::new(),
+                            preview,
+                        }
+                    })
+                    .collect();
+                match run_picker(
+                    &items,
+                    PickerOptions {
+                        title: tr("Select Role to Update", "选择要更新的角色").to_string(),
+                        initial_query: String::new(),
+                        enable_search_modes: false,
+                        show_preview: true,
+                    },
+                )? {
+                    Some(v) => v,
+                    None => return Ok(()),
+                }
+            }
+        };
+
+        let old_path = Self::role_file(&old_name);
+        let old_content = read_to_string(&old_path)?;
+
+        let new_name_input = Text::new(tr(
+            "Role name (Enter to keep unchanged):",
+            "角色名称（直接回车保持原状）：",
+        ))
+        .with_default(&old_name)
+        .with_validator(|input: &str| {
+            let t = input.trim();
+            if t.is_empty() || t == TEMP_ROLE_NAME {
+                Ok(Validation::Invalid(
+                    tr("Invalid role name", "无效的角色名称").into(),
+                ))
+            } else {
+                Ok(Validation::Valid)
+            }
+        })
+        .prompt()?;
+        let new_name = new_name_input.trim().to_string();
+        if new_name != old_name && Self::role_file(&new_name).exists() {
+            bail!(
+                "{} '{new_name}'",
+                tr("A role already exists with name", "已存在同名角色")
+            );
+        }
+
+        let action_keep = tr("Keep prompt unchanged", "保持提示词内容不变");
+        let action_edit_inline = tr("Enter new prompt text", "输入新的提示词文本");
+        let action_edit_editor = tr("Open in external editor", "用外部编辑器编辑");
+        let choice = Select::new(
+            tr("How to update role prompt?", "如何更新角色提示词？"),
+            vec![action_keep, action_edit_inline, action_edit_editor],
+        )
+        .prompt()?;
+
+        let new_path = Self::role_file(&new_name);
+        ensure_parent_exists(&new_path)?;
+
+        if choice == action_edit_inline {
+            let new_prompt = Text::new(tr("New prompt text:", "输入新的提示词："))
+                .with_default(old_content.trim())
+                .prompt()?;
+            std::fs::write(&new_path, format!("{new_prompt}\n"))?;
+            if new_path != old_path && old_path.exists() {
+                let _ = remove_file(&old_path);
+            }
+        } else if choice == action_edit_editor {
+            if new_path != old_path {
+                std::fs::write(&new_path, &old_content)?;
+                let _ = remove_file(&old_path);
+            }
+            let editor = self.editor()?;
+            edit_file(&editor, &new_path)?;
+        } else if new_path != old_path {
+            std::fs::write(&new_path, &old_content)?;
+            let _ = remove_file(&old_path);
+        }
+
+        println!("✓ {} '{new_name}'.", tr("Updated role", "已更新角色"));
+        Ok(())
+    }
+
+    pub fn delete_rag(name_arg: Option<&str>) -> Result<()> {
+        Self::delete_named_items(
+            Self::rags_dir(),
+            Some(".yaml"),
+            name_arg,
+            tr("RAG", "RAG 知识库"),
+            "--delete-rag <RAG>",
+        )
+    }
+
+    pub fn delete_macro(name_arg: Option<&str>) -> Result<()> {
+        Self::delete_named_items(
+            Self::macros_dir(),
+            Some(".yaml"),
+            name_arg,
+            tr("macro", "宏"),
+            "--delete-macro <MACRO>",
+        )
+    }
+
+    pub fn delete_agent_data(name_arg: Option<&str>) -> Result<()> {
+        Self::delete_named_items(
+            Self::agents_data_dir(),
+            None,
+            name_arg,
+            tr("agent data", "智能体数据"),
+            "--delete-agent-data <AGENT>",
+        )
+    }
+
+    fn delete_named_items(
+        dir: PathBuf,
+        file_ext: Option<&str>,
+        name_arg: Option<&str>,
+        label: &str,
+        flag_hint: &str,
+    ) -> Result<()> {
+        let mut available = Vec::new();
+        if let Ok(rd) = read_dir(&dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                match file_ext {
+                    Some(ext) => {
+                        if let Some(s) = name.to_string_lossy().strip_suffix(ext) {
+                            available.push(s.to_string());
+                        }
+                    }
+                    None => {
+                        if entry.path().is_dir() {
+                            available.push(name.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        available.sort_unstable();
+
+        let targets = match name_arg {
+            Some(name) => {
+                if !available.iter().any(|v| v == name) {
+                    bail!("{} '{name}'", tr("Item not found:", "未找到目标项："));
+                }
+                vec![name.to_string()]
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{} `{flag_hint}`.",
+                        tr(
+                            "Interactive deletion requires a TTY. Pass",
+                            "交互式删除需要终端 TTY。请指定"
+                        )
+                    );
+                }
+                if available.is_empty() {
+                    bail!("{} {label}", tr("No items to delete for", "没有可删除的"));
+                }
+                MultiSelect::new(
+                    &format!("{} {label}:", tr("Select items to delete for", "选择要删除的")),
+                    available,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one item must be selected", "至少需要选择一项").into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?
+            }
+        };
+
+        for name in &targets {
+            match file_ext {
+                Some(ext) => {
+                    let path = dir.join(format!("{name}{ext}"));
+                    remove_file(&path)?;
+                }
+                None => {
+                    let path = dir.join(name);
+                    remove_dir_all(&path)?;
+                }
+            }
+        }
+        println!(
+            "✓ {} {label}: {}",
+            tr("Deleted", "已删除"),
+            targets.join(", ")
+        );
+        Ok(())
+    }
+
 
     pub fn current_model(&self) -> &Model {
         if let Some(session) = self.session.as_ref() {
@@ -1164,6 +2241,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn delete(config: &GlobalConfig, kind: &str) -> Result<()> {
         let (dir, file_ext) = match kind {
             "role" => (Self::roles_dir(), Some(".md")),
@@ -1237,6 +2315,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn set_temperature(&mut self, value: Option<f64>) {
         match self.role_like_mut() {
             Some(role_like) => role_like.set_temperature(value),
@@ -1289,6 +2368,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn set_rag_top_k(config: &GlobalConfig, value: usize) -> Result<()> {
         let has_rag = config.read().rag.is_some();
         match has_rag {
@@ -1300,6 +2380,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn set_wrap(&mut self, value: &str) -> Result<()> {
         if value == "no" {
@@ -1314,6 +2395,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn set_max_output_tokens(&mut self, value: Option<isize>) {
         match self.role_like_mut() {
@@ -1339,6 +2421,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn use_prompt(&mut self, prompt: &str) -> Result<()> {
         let mut role = Role::new(TEMP_ROLE_NAME, prompt);
         role.set_model(self.current_model().clone());
@@ -1362,6 +2445,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn role_info(&self) -> Result<String> {
         if let Some(session) = &self.session {
@@ -1387,6 +2471,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn retrieve_role(&self, name: &str) -> Result<Role> {
         let names = Self::list_roles(false);
@@ -1435,6 +2520,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn edit_role(&mut self) -> Result<()> {
         let role_name;
         if let Some(session) = self.session.as_ref() {
@@ -1465,6 +2551,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn save_role(&mut self, name: Option<&str>) -> Result<()> {
         let mut role_name = match &self.role {
@@ -1500,6 +2587,7 @@ impl Config {
 
         Ok(())
     }
+
 
     pub fn all_roles() -> Vec<Role> {
         let mut roles: HashMap<String, Role> = Role::list_builtin_roles()
@@ -1601,6 +2689,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn session_info(&self) -> Result<String> {
         if let Some(session) = &self.session {
             let render_options = self.render_options()?;
@@ -1629,6 +2718,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn save_session(&mut self, name: Option<&str>) -> Result<()> {
         let session_name = match &self.session {
             Some(session) => match name {
@@ -1646,6 +2736,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn edit_session(&mut self) -> Result<()> {
         let name = match &self.session {
@@ -1666,6 +2757,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn empty_session(&mut self) -> Result<()> {
         if let Some(session) = self.session.as_mut() {
             if let Some(agent) = self.agent.as_ref() {
@@ -1673,10 +2765,39 @@ impl Config {
             }
             session.clear_messages();
         } else {
-            bail!("No session")
+            bail!("{}", tr("No session", "当前不在会话中"))
         }
         self.discontinuous_last_message();
         Ok(())
+    }
+
+
+    pub fn undo_session(&mut self) -> Result<String> {
+        let question = if let Some(session) = self.session.as_mut() {
+            session.undo_last_turn()?
+        } else {
+            bail!("{}", tr("No session", "当前不在会话中"))
+        };
+        self.discontinuous_last_message();
+        Ok(question)
+    }
+
+    pub fn session_turns(&self) -> Result<Vec<SessionTurn>> {
+        if let Some(session) = self.session.as_ref() {
+            Ok(session.user_turns())
+        } else {
+            bail!("{}", tr("No session", "当前不在会话中"))
+        }
+    }
+
+    pub fn rewind_session(&mut self, msg_idx: usize) -> Result<(String, usize)> {
+        let res = if let Some(session) = self.session.as_mut() {
+            session.rewind_to_turn(msg_idx)?
+        } else {
+            bail!("{}", tr("No session", "当前不在会话中"))
+        };
+        self.discontinuous_last_message();
+        Ok(res)
     }
 
     pub fn set_save_session_this_time(&mut self) -> Result<()> {
@@ -1688,12 +2809,224 @@ impl Config {
         Ok(())
     }
 
+
     pub fn list_sessions(&self) -> Vec<String> {
         list_file_names(self.sessions_dir(), ".yaml")
     }
 
     pub fn list_autoname_sessions(&self) -> Vec<String> {
         list_file_names(self.sessions_dir().join("_"), ".yaml")
+    }
+
+    pub fn list_all_session_names(&self) -> Vec<String> {
+        let mut names = self.list_sessions();
+        let mut autonames: Vec<String> = self
+            .list_autoname_sessions()
+            .into_iter()
+            .rev()
+            .map(|v| format!("_/{v}"))
+            .collect();
+        names.append(&mut autonames);
+        names
+    }
+
+    pub fn build_session_picker_items(&self) -> Vec<PickerItem> {
+        self.list_all_session_names()
+            .into_iter()
+            .map(|name| {
+                let path = self.session_file(&name);
+                let (model, turn_count, search_secondary, preview) =
+                    summarize_session_file(&path);
+                let detail = if model.is_empty() {
+                    format!(
+                        "[{turn_count} {}]",
+                        tr("turns", "轮")
+                    )
+                } else {
+                    format!(
+                        "[{model} | {turn_count} {}]",
+                        tr("turns", "轮")
+                    )
+                };
+                PickerItem {
+                    value: name.clone(),
+                    label: name,
+                    search_secondary,
+                    detail,
+                    preview,
+                }
+            })
+            .collect()
+    }
+
+    pub fn pick_item(&self, kind: &str, initial_query: Option<&str>) -> Result<Option<String>> {
+        let initial_query = initial_query.unwrap_or_default().to_string();
+        let (title, items, enable_search_modes, show_preview) = match kind {
+            "session" => (
+                tr(
+                    "Select Session",
+                    "选择会话",
+                )
+                .to_string(),
+                self.build_session_picker_items(),
+                true,
+                true,
+            ),
+            "model" => (
+                tr("Select Model", "选择模型").to_string(),
+                list_models(self, ModelType::Chat)
+                    .into_iter()
+                    .map(|m| PickerItem {
+                        value: m.id(),
+                        label: m.id(),
+                        search_secondary: String::new(),
+                        detail: m.description(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "role" => (
+                tr("Select Role", "选择角色").to_string(),
+                Self::list_roles(true)
+                    .into_iter()
+                    .map(|name| {
+                        let preview = self
+                            .retrieve_role(&name)
+                            .map(|r| r.prompt().to_string())
+                            .unwrap_or_default();
+                        PickerItem {
+                            value: name.clone(),
+                            label: name,
+                            search_secondary: preview.clone(),
+                            detail: String::new(),
+                            preview,
+                        }
+                    })
+                    .collect(),
+                false,
+                true,
+            ),
+            "agent" => (
+                tr("Select Agent", "选择智能体").to_string(),
+                list_agents()
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.clone(),
+                        label: name,
+                        search_secondary: String::new(),
+                        detail: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "provider" => (
+                tr("Select Provider", "选择服务商").to_string(),
+                list_client_names(self)
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.clone(),
+                        label: name,
+                        search_secondary: String::new(),
+                        detail: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "provider-type" => (
+                tr("Select Provider Type", "选择服务商类型").to_string(),
+                list_client_types()
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.to_string(),
+                        label: name.to_string(),
+                        search_secondary: String::new(),
+                        detail: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "rag" => (
+                tr("Select RAG", "选择 RAG 知识库").to_string(),
+                Self::list_rags()
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.clone(),
+                        label: name,
+                        search_secondary: String::new(),
+                        detail: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "macro" => (
+                tr("Select Macro", "选择宏").to_string(),
+                Self::list_macros()
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.clone(),
+                        label: name,
+                        search_secondary: String::new(),
+                        detail: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            "language" => (
+                tr("Select Language", "选择语言").to_string(),
+                vec![
+                    PickerItem {
+                        value: "en".into(),
+                        label: "en".into(),
+                        search_secondary: "english".into(),
+                        detail: "English".into(),
+                        preview: String::new(),
+                    },
+                    PickerItem {
+                        value: "zh".into(),
+                        label: "zh".into(),
+                        search_secondary: "chinese 中文 简体中文".into(),
+                        detail: "简体中文".into(),
+                        preview: String::new(),
+                    },
+                    PickerItem {
+                        value: "auto".into(),
+                        label: "auto".into(),
+                        search_secondary: "system locale 自动".into(),
+                        detail: tr("Follow system locale", "跟随系统语言").into(),
+                        preview: String::new(),
+                    },
+                ],
+                false,
+                false,
+            ),
+            _ => bail!("Unknown picker kind '{kind}'"),
+        };
+
+        if items.is_empty() {
+            return Ok(None);
+        }
+
+        run_picker(
+            &items,
+            PickerOptions {
+                title,
+                initial_query,
+                enable_search_modes,
+                show_preview,
+            },
+        )
     }
 
     pub fn maybe_compress_session(config: GlobalConfig) {
@@ -1759,6 +3092,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn is_compressing_session(&self) -> bool {
         self.session
             .as_ref()
@@ -1812,6 +3146,7 @@ impl Config {
         Ok(())
     }
 
+
     pub async fn use_rag(
         config: &GlobalConfig,
         rag: Option<&str>,
@@ -1845,6 +3180,7 @@ impl Config {
         config.write().rag = Some(Arc::new(rag));
         Ok(())
     }
+
 
     pub async fn edit_rag_docs(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
@@ -1882,6 +3218,7 @@ impl Config {
         Ok(())
     }
 
+
     pub async fn rebuild_rag(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
             Some(v) => v.as_ref().clone(),
@@ -1893,6 +3230,7 @@ impl Config {
         config.write().rag = Some(Arc::new(rag));
         Ok(())
     }
+
 
     pub fn rag_sources(config: &GlobalConfig) -> Result<String> {
         match config.read().rag.as_ref() {
@@ -1916,6 +3254,7 @@ impl Config {
         self.rag.take();
         Ok(())
     }
+
 
     pub async fn search_rag(
         config: &GlobalConfig,
@@ -1990,6 +3329,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn agent_info(&self) -> Result<String> {
         if let Some(agent) = &self.agent {
             agent.export()
@@ -2029,6 +3369,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn exit_agent(&mut self) -> Result<()> {
         self.exit_session()?;
         if self.agent.take().is_some() {
@@ -2037,6 +3378,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn exit_agent_session(&mut self) -> Result<()> {
         self.exit_session()?;
@@ -2048,6 +3390,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn list_macros() -> Vec<String> {
         list_file_names(Self::macros_dir(), ".yaml")
@@ -2083,6 +3426,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn apply_prelude(&mut self) -> Result<()> {
         if self.macro_flag || !self.state().is_empty() {
@@ -2123,6 +3467,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     pub fn select_functions(&self, role: &Role) -> Option<Vec<FunctionDeclaration>> {
         let mut functions = vec![];
@@ -2373,6 +3718,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn loal_models_override() -> Result<Vec<ProviderModels>> {
         let model_override_path = Self::models_override_file();
         let err = || {
@@ -2447,6 +3793,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     fn generate_prompt_context(&self) -> HashMap<&str, String> {
         let mut output = HashMap::new();
@@ -2536,6 +3883,7 @@ impl Config {
         Ok(())
     }
 
+
     pub fn after_chat_completion(
         &mut self,
         input: &Input,
@@ -2551,6 +3899,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     fn discontinuous_last_message(&mut self) {
         if let Some(last_message) = self.last_message.as_mut() {
@@ -2635,6 +3984,7 @@ impl Config {
         Ok(())
     }
 
+
     fn init_agent_session_variables(&mut self, new_session: bool) -> Result<()> {
         let (agent, session) = match (self.agent.as_mut(), self.session.as_mut()) {
             (Some(agent), Some(session)) => (agent, session),
@@ -2672,6 +4022,7 @@ impl Config {
         }
         Ok(())
     }
+
 
     fn open_message_file(&self) -> Result<File> {
         let path = self.messages_file();
@@ -2873,6 +4224,7 @@ impl Config {
         Ok(())
     }
 
+
     fn setup_model(&mut self) -> Result<()> {
         let mut model_id = self.model_id.clone();
         if model_id.is_empty() {
@@ -2886,6 +4238,7 @@ impl Config {
         self.model_id = model_id;
         Ok(())
     }
+
 
     fn setup_document_loaders(&mut self) {
         [("pdf", "pdftotext $1 -"), ("docx", "pandoc --to plain $1")]
@@ -3239,5 +4592,85 @@ where
     match value {
         Some(value) => value.to_string(),
         None => "null".to_string(),
+    }
+}
+
+fn summarize_session_file(path: &Path) -> (String, usize, String, String) {
+    let Ok(content) = read_to_string(path) else {
+        return (String::new(), 0, String::new(), String::new());
+    };
+    let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&content) else {
+        return (String::new(), 0, String::new(), String::new());
+    };
+
+    let model = val
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let mut turn_count = 0usize;
+    let mut search_chunks = Vec::new();
+    let mut preview_lines = Vec::new();
+
+    if let Some(messages) = val.get("messages").and_then(|v| v.as_sequence()) {
+        for msg in messages {
+            let role = msg
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let text = extract_session_msg_text(msg.get("content"));
+            if role == "user" {
+                turn_count += 1;
+                if !text.is_empty() {
+                    search_chunks.push(text.clone());
+                    let single: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let snippet: String = single.chars().take(120).collect();
+                    preview_lines.push(format!("Q{turn_count}: {snippet}"));
+                }
+            } else if role == "assistant" && !text.is_empty() {
+                search_chunks.push(text.clone());
+                let single: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let snippet: String = single.chars().take(120).collect();
+                preview_lines.push(format!("A{turn_count}: {snippet}"));
+            }
+        }
+    }
+
+    (
+        model,
+        turn_count,
+        search_chunks.join("\n"),
+        preview_lines.join("\n"),
+    )
+}
+
+fn extract_session_msg_text(content: Option<&serde_yaml::Value>) -> String {
+    let Some(content) = content else {
+        return String::new();
+    };
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = content.as_sequence() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                parts.push(text.to_string());
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+fn mask_secret(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 6 {
+        "*".repeat(chars.len())
+    } else {
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 3..].iter().collect();
+        format!("{head}***{tail}")
     }
 }

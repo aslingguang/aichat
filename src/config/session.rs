@@ -2,6 +2,7 @@ use super::input::*;
 use super::*;
 
 use crate::client::{Message, MessageContent, MessageRole};
+use crate::i18n::tr;
 use crate::render::MarkdownRender;
 
 use anyhow::{bail, Context, Result};
@@ -517,6 +518,78 @@ impl Session {
         self.update_tokens();
     }
 
+    pub fn user_turns(&self) -> Vec<SessionTurn> {
+        let mut turns = Vec::new();
+        let mut i = 0;
+        while i < self.messages.len() {
+            if self.messages[i].role.is_user() {
+                let question = self.messages[i].content.to_text();
+                let mut answer_preview = String::new();
+                let mut j = i + 1;
+                while j < self.messages.len() && !self.messages[j].role.is_user() {
+                    if self.messages[j].role.is_assistant() {
+                        answer_preview = self.messages[j].content.to_text();
+                    }
+                    j += 1;
+                }
+                turns.push(SessionTurn {
+                    turn_number: turns.len() + 1,
+                    msg_idx: i,
+                    question,
+                    answer_preview,
+                });
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        turns
+    }
+
+    pub fn undo_last_turn(&mut self) -> Result<String> {
+        let idx = self
+            .messages
+            .iter()
+            .rposition(|m| m.role.is_user())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{}",
+                    tr("No messages to undo in current session.", "当前会话没有可撤销的对话。")
+                )
+            })?;
+        let question = self.messages[idx].content.to_text();
+        self.messages.truncate(idx);
+        if !self.has_user_messages() {
+            self.messages.clear();
+            self.autoname = None;
+        }
+        self.dirty = true;
+        self.update_tokens();
+        Ok(question)
+    }
+
+    pub fn rewind_to_turn(&mut self, msg_idx: usize) -> Result<(String, usize)> {
+        if msg_idx >= self.messages.len() || !self.messages[msg_idx].role.is_user() {
+            bail!(
+                "{}",
+                tr("Invalid conversation turn selected.", "选择了无效的对话轮次。")
+            );
+        }
+        let removed_turns = self.messages[msg_idx..]
+            .iter()
+            .filter(|m| m.role.is_user())
+            .count();
+        let question = self.messages[msg_idx].content.to_text();
+        self.messages.truncate(msg_idx);
+        if !self.has_user_messages() {
+            self.messages.clear();
+            self.autoname = None;
+        }
+        self.dirty = true;
+        self.update_tokens();
+        Ok((question, removed_turns))
+    }
+
     pub fn echo_messages(&self, input: &Input) -> String {
         let messages = self.build_messages(input);
         serde_yaml::to_string(&messages).unwrap_or_else(|_| "Unable to echo message".into())
@@ -634,5 +707,56 @@ impl AutoName {
     }
     pub fn need(&self) -> bool {
         !self.naming && self.chat_history.is_some() && self.name.is_none()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionTurn {
+    pub turn_number: usize,
+    pub msg_idx: usize,
+    pub question: String,
+    pub answer_preview: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session() -> Session {
+        let mut s = Session {
+            name: "test".into(),
+            messages: vec![
+                Message::new(MessageRole::System, MessageContent::Text("sys".into())),
+                Message::new(MessageRole::User, MessageContent::Text("Q1".into())),
+                Message::new(MessageRole::Assistant, MessageContent::Text("A1".into())),
+                Message::new(MessageRole::User, MessageContent::Text("Q2".into())),
+                Message::new(MessageRole::Assistant, MessageContent::Text("A2".into())),
+                Message::new(MessageRole::User, MessageContent::Text("Q3".into())),
+                Message::new(MessageRole::Assistant, MessageContent::Text("A3".into())),
+            ],
+            ..Default::default()
+        };
+        s.dirty = false;
+        s
+    }
+
+    #[test]
+    fn test_user_turns_and_undo_and_rewind() {
+        let mut s = sample_session();
+        let turns = s.user_turns();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].question, "Q1");
+        assert_eq!(turns[1].question, "Q2");
+        assert_eq!(turns[2].question, "Q3");
+
+        let undone = s.undo_last_turn().unwrap();
+        assert_eq!(undone, "Q3");
+        assert_eq!(s.user_turns().len(), 2);
+
+        let (rewound_q, count) = s.rewind_to_turn(turns[0].msg_idx).unwrap();
+        assert_eq!(rewound_q, "Q1");
+        assert_eq!(count, 2);
+        assert!(s.is_empty());
+        assert!(s.undo_last_turn().is_err());
     }
 }

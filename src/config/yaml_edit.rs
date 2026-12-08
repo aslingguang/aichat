@@ -15,12 +15,6 @@ pub struct ModelUpdateStats {
     pub kept: Vec<String>,
 }
 
-impl ModelUpdateStats {
-    pub fn changed(&self) -> bool {
-        !self.added.is_empty() || !self.removed.is_empty()
-    }
-}
-
 pub fn read_top_level_scalar(content: &str, key: &str) -> Option<String> {
     let mapping: serde_yaml::Mapping = serde_yaml::from_str(content).ok()?;
     let val = mapping.get(serde_yaml::Value::String(key.to_string()))?;
@@ -259,6 +253,265 @@ where
     })?;
 
     Ok((updated, stats))
+}
+
+pub fn append_client_config(content: &str, client_obj: &serde_json::Value) -> Result<String> {
+    let obj = client_obj
+        .as_object()
+        .ok_or_else(|| anyhow!("Client configuration must be a JSON object"))?;
+    let (mut lines, line_ending, has_trailing_newline) = split_lines_preserving_style(content);
+
+    if let Some(clients_line) = find_top_level_key(&lines, "clients") {
+        let (_, rest) = parse_mapping_key(lines[clients_line].trim_start())
+            .ok_or_else(|| anyhow!("Invalid 'clients:' line"))?;
+        let (val_part, inline_comment) = split_inline_comment(rest);
+        let val_trimmed = val_part.trim();
+        let clients_block_end = if !val_trimmed.is_empty() {
+            clients_line + 1
+        } else {
+            find_top_level_block_end(&lines, clients_line + 1)
+        };
+        let item_ranges = if !val_trimmed.is_empty() {
+            Vec::new()
+        } else {
+            parse_sequence_item_ranges(&lines, clients_line + 1, clients_block_end)?
+        };
+
+        if item_ranges.is_empty() {
+            lines[clients_line] = format!("clients:{inline_comment}");
+            let item_lines = format_client_object_yaml(obj, 2)?;
+            lines.splice((clients_line + 1)..clients_block_end, item_lines);
+        } else {
+            let item_indent = leading_spaces(&lines[item_ranges[0].0]);
+            let (_, last_item_end) = *item_ranges.last().unwrap();
+            let mut to_insert = vec![String::new()];
+            to_insert.extend(format_client_object_yaml(obj, item_indent)?);
+            lines.splice(last_item_end..last_item_end, to_insert);
+        }
+    } else {
+        if !lines.is_empty() && !lines.last().unwrap().trim().is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("clients:".to_string());
+        lines.extend(format_client_object_yaml(obj, 2)?);
+    }
+
+    let has_nl = if content.is_empty() {
+        true
+    } else {
+        has_trailing_newline
+    };
+    let updated = join_lines_preserving_style(&lines, line_ending, has_nl);
+    serde_yaml::from_str::<Config>(&updated)
+        .with_context(|| "Generated invalid config YAML while appending provider")?;
+    Ok(updated)
+}
+
+pub fn delete_client_config(
+    content: &str,
+    client_index: usize,
+    expected_client_name: &str,
+) -> Result<String> {
+    let (mut lines, line_ending, has_trailing_newline) = split_lines_preserving_style(content);
+
+    let clients_line = find_top_level_key(&lines, "clients").ok_or_else(|| {
+        anyhow!(
+            "{}",
+            tr(
+                "No 'clients' section found in config.yaml",
+                "config.yaml 中未找到 'clients' 配置段"
+            )
+        )
+    })?;
+    let clients_block_end = find_top_level_block_end(&lines, clients_line + 1);
+    let item_ranges = parse_sequence_item_ranges(&lines, clients_line + 1, clients_block_end)?;
+
+    let (item_start, item_end) = *item_ranges.get(client_index).ok_or_else(|| {
+        anyhow!("Client index {client_index} ('{expected_client_name}') out of bounds")
+    })?;
+    verify_client_slice(&lines[item_start..item_end], expected_client_name)?;
+
+    if item_ranges.len() == 1 {
+        let (_, rest) = parse_mapping_key(lines[clients_line].trim_start())
+            .ok_or_else(|| anyhow!("Invalid 'clients:' line"))?;
+        let (_, inline_comment) = split_inline_comment(rest);
+        lines[clients_line] = format!("clients: []{inline_comment}");
+        lines.drain((clients_line + 1)..clients_block_end);
+    } else {
+        let mut drain_end = item_end;
+        if drain_end < clients_block_end && lines[drain_end].trim().is_empty() {
+            drain_end += 1;
+        }
+        lines.drain(item_start..drain_end);
+    }
+
+    let updated = join_lines_preserving_style(&lines, line_ending, has_trailing_newline);
+    serde_yaml::from_str::<Config>(&updated)
+        .with_context(|| format!("Generated invalid config YAML while deleting '{expected_client_name}'"))?;
+    Ok(updated)
+}
+
+pub fn update_client_fields(
+    content: &str,
+    client_index: usize,
+    expected_client_name: &str,
+    new_name: Option<&str>,
+    new_api_base: Option<&str>,
+    new_api_key: Option<&str>,
+) -> Result<String> {
+    let (mut lines, line_ending, has_trailing_newline) = split_lines_preserving_style(content);
+
+    let clients_line = find_top_level_key(&lines, "clients").ok_or_else(|| {
+        anyhow!(
+            "{}",
+            tr(
+                "No 'clients' section found in config.yaml",
+                "config.yaml 中未找到 'clients' 配置段"
+            )
+        )
+    })?;
+    let clients_block_end = find_top_level_block_end(&lines, clients_line + 1);
+    let item_ranges = parse_sequence_item_ranges(&lines, clients_line + 1, clients_block_end)?;
+
+    let (item_start, mut item_end) = *item_ranges.get(client_index).ok_or_else(|| {
+        anyhow!("Client index {client_index} ('{expected_client_name}') out of bounds")
+    })?;
+    verify_client_slice(&lines[item_start..item_end], expected_client_name)?;
+
+    let item_indent = leading_spaces(&lines[item_start]);
+    let key_indent = detect_item_key_indent(&lines, item_start, item_end, item_indent)?;
+
+    for (field, maybe_val) in [
+        ("name", new_name),
+        ("api_base", new_api_base),
+        ("api_key", new_api_key),
+    ] {
+        let Some(new_val) = maybe_val else {
+            continue;
+        };
+        let formatted = format_yaml_scalar(new_val);
+        if let Some(line_idx) =
+            find_key_at_indent_including_first(&lines, item_start, item_end, key_indent, field)
+        {
+            if line_idx == item_start {
+                let dash_prefix = &lines[line_idx][..key_indent];
+                let after_dash = &lines[line_idx][key_indent..];
+                if let Some((k, rest)) = parse_mapping_key(after_dash) {
+                    let (_, comment_part) = split_inline_comment(rest);
+                    lines[line_idx] = format!("{dash_prefix}{k}: {formatted}{comment_part}");
+                }
+            } else {
+                let indent_str = " ".repeat(key_indent);
+                if let Some((k, rest)) = parse_mapping_key(lines[line_idx].trim_start()) {
+                    let (_, comment_part) = split_inline_comment(rest);
+                    lines[line_idx] = format!("{indent_str}{k}: {formatted}{comment_part}");
+                }
+            }
+        } else {
+            let insert_idx = find_key_at_indent(&lines, item_start, item_end, key_indent, "models")?
+                .unwrap_or(item_end);
+            let indent_str = " ".repeat(key_indent);
+            lines.insert(insert_idx, format!("{indent_str}{field}: {formatted}"));
+            item_end += 1;
+        }
+    }
+
+    let updated = join_lines_preserving_style(&lines, line_ending, has_trailing_newline);
+    serde_yaml::from_str::<Config>(&updated)
+        .with_context(|| format!("Generated invalid config YAML while updating '{expected_client_name}'"))?;
+    Ok(updated)
+}
+
+fn find_key_at_indent_including_first(
+    lines: &[String],
+    item_start: usize,
+    item_end: usize,
+    key_indent: usize,
+    target_key: &str,
+) -> Option<usize> {
+    let item_indent = leading_spaces(&lines[item_start]);
+    let first_after_dash = lines[item_start][item_indent + 1..].trim_start();
+    if let Some((key, _)) = parse_mapping_key(first_after_dash) {
+        if key == target_key {
+            return Some(item_start);
+        }
+    }
+    find_key_at_indent(lines, item_start, item_end, key_indent, target_key)
+        .ok()
+        .flatten()
+}
+
+fn format_client_object_yaml(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    item_indent: usize,
+) -> Result<Vec<String>> {
+    let mut keys: Vec<String> = Vec::new();
+    for preferred in ["type", "name", "api_base", "api_key"] {
+        if obj.contains_key(preferred) {
+            keys.push(preferred.to_string());
+        }
+    }
+    for k in obj.keys() {
+        if k != "models" && !keys.iter().any(|existing| existing == k) {
+            keys.push(k.clone());
+        }
+    }
+    if obj.contains_key("models") {
+        keys.push("models".to_string());
+    }
+
+    if keys.is_empty() {
+        bail!("Cannot format empty client object");
+    }
+
+    let dash_prefix = format!("{}- ", " ".repeat(item_indent));
+    let field_prefix = " ".repeat(item_indent + 2);
+    let mut out = Vec::new();
+
+    for (idx, key) in keys.iter().enumerate() {
+        let val = &obj[key];
+        let prefix = if idx == 0 {
+            dash_prefix.as_str()
+        } else {
+            field_prefix.as_str()
+        };
+
+        if key == "models" {
+            let models: Vec<ModelData> = serde_json::from_value(val.clone())
+                .with_context(|| "Invalid models list in new provider config")?;
+            if models.is_empty() {
+                out.push(format!("{prefix}models: []"));
+            } else {
+                out.push(format!("{prefix}models:"));
+                for model in &models {
+                    out.extend(format_model_data_yaml(model, item_indent + 4));
+                }
+            }
+            continue;
+        }
+
+        match val {
+            serde_json::Value::Null => out.push(format!("{prefix}{key}: null")),
+            serde_json::Value::Bool(b) => out.push(format!("{prefix}{key}: {b}")),
+            serde_json::Value::Number(n) => out.push(format!("{prefix}{key}: {n}")),
+            serde_json::Value::String(s) => {
+                out.push(format!("{prefix}{key}: {}", format_yaml_scalar(s)))
+            }
+            _ => {
+                out.push(format!("{prefix}{key}:"));
+                let nested = serde_yaml::to_string(val)?;
+                let nested_indent = " ".repeat(item_indent + 4);
+                for line in nested.lines() {
+                    if line == "---" {
+                        continue;
+                    }
+                    out.push(format!("{nested_indent}{line}"));
+                }
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 fn split_lines_preserving_style(content: &str) -> (Vec<String>, &'static str, bool) {
@@ -1014,5 +1267,97 @@ clients:
         .unwrap();
         assert_eq!(stats2.added, vec!["qwen3:8b"]);
         assert!(updated2.contains("    models: # empty initially\n      - name: qwen3:8b\n"));
+    }
+
+    #[test]
+    fn test_append_client_config_preserves_comments_and_formats_cleanly() {
+        let input = "\
+# Header comment
+model: openai:gpt-4o
+
+clients:
+  # Existing OpenAI
+  - type: openai
+    api_key: sk-existing
+
+# Footer comment
+";
+        let new_client = serde_json::json!({
+            "type": "openai-compatible",
+            "name": "lmstudio",
+            "api_base": "http://localhost:1234/v1",
+            "models": [
+                { "name": "qwen2.5-coder" },
+                { "name": "nomic-embed-text", "type": "embedding", "default_chunk_size": 1000, "max_batch_size": 100 }
+            ]
+        });
+
+        let updated = append_client_config(input, &new_client).unwrap();
+        assert!(updated.contains("# Header comment"));
+        assert!(updated.contains("# Existing OpenAI"));
+        assert!(updated.contains("# Footer comment"));
+        assert!(updated.contains("  - type: openai-compatible\n    name: lmstudio\n    api_base: http://localhost:1234/v1\n    models:\n      - name: qwen2.5-coder\n      - name: nomic-embed-text\n        type: embedding\n        default_chunk_size: 1000\n        max_batch_size: 100"));
+        assert!(updated.find("lmstudio").unwrap() < updated.find("# Footer comment").unwrap());
+    }
+
+    #[test]
+    fn test_append_client_config_empty_and_missing_clients() {
+        let empty_clients = "# Note\r\nclients: [] # empty\r\n";
+        let new_client = serde_json::json!({
+            "type": "openai",
+            "api_key": "sk-test"
+        });
+        let updated = append_client_config(empty_clients, &new_client).unwrap();
+        assert_eq!(
+            updated,
+            "# Note\r\nclients: # empty\r\n  - type: openai\r\n    api_key: sk-test\r\n"
+        );
+
+        let no_clients = "# Only header\nmodel: openai:gpt-4o\n";
+        let updated2 = append_client_config(no_clients, &new_client).unwrap();
+        assert!(updated2.contains("# Only header\nmodel: openai:gpt-4o\n\nclients:\n  - type: openai\n    api_key: sk-test\n"));
+    }
+
+    #[test]
+    fn test_delete_and_update_client_config_preserves_comments() {
+        let input = "\
+# Global comment
+model: lmstudio:qwen2.5
+
+clients:
+  # OpenAI
+  - type: openai
+    api_key: sk-old # inline key comment
+
+  # Local LM Studio
+  - type: openai-compatible
+    name: lmstudio # inline name
+    api_base: http://localhost:1234/v1
+    models:
+      - name: qwen2.5
+";
+        let updated = update_client_fields(
+            input,
+            1,
+            "lmstudio",
+            Some("lmstudio-local"),
+            Some("http://127.0.0.1:1234/v1"),
+            Some("sk-new"),
+        )
+        .unwrap();
+        assert!(updated.contains("# Global comment"));
+        assert!(updated.contains("# Local LM Studio"));
+        assert!(updated.contains("name: lmstudio-local # inline name"));
+        assert!(updated.contains("api_base: http://127.0.0.1:1234/v1"));
+        assert!(updated.contains("api_key: sk-new"));
+        assert!(updated.contains("models:\n      - name: qwen2.5"));
+
+        let deleted = delete_client_config(&updated, 0, "openai").unwrap();
+        assert!(deleted.contains("# Global comment"));
+        assert!(!deleted.contains("sk-old"));
+        assert!(deleted.contains("lmstudio-local"));
+
+        let deleted_all = delete_client_config(&deleted, 0, "lmstudio-local").unwrap();
+        assert!(deleted_all.contains("clients: []"));
     }
 }
