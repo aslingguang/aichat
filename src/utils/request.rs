@@ -166,30 +166,109 @@ pub async fn fetch_with_loaders(
     Ok(result)
 }
 
+pub fn build_http_client(
+    proxy: Option<&str>,
+    connect_timeout: Option<u64>,
+    user_agent: Option<&str>,
+) -> Result<reqwest::Client> {
+    let mut builder = reqwest::ClientBuilder::new()
+        .connect_timeout(Duration::from_secs(connect_timeout.unwrap_or(10)))
+        .timeout(Duration::from_secs(30));
+    if let Some(proxy) = proxy {
+        builder = set_proxy(builder, proxy)?;
+    }
+    if let Some(user_agent) = user_agent {
+        builder = builder.user_agent(user_agent);
+    }
+    builder.build().with_context(|| "Failed to build HTTP client")
+}
+
 pub async fn fetch_models(api_base: &str, api_key: Option<&str>) -> Result<Vec<String>> {
     let client = match *CLIENT {
         Ok(ref client) => client,
         Err(ref err) => bail!("{err}"),
     };
-    let mut builder = client.get(format!("{}/models", api_base.trim_end_matches('/')));
-    if let Some(api_key) = api_key {
+    fetch_models_with_client(client, api_base, api_key, None).await
+}
+
+pub async fn fetch_models_with_client(
+    client: &reqwest::Client,
+    api_base: &str,
+    api_key: Option<&str>,
+    extra_headers: Option<&[(&str, &str)]>,
+) -> Result<Vec<String>> {
+    let base = api_base.trim_end_matches('/');
+    let url = format!("{base}/models");
+    let mut builder = client.get(&url);
+    if let Some(api_key) = api_key.filter(|k| !k.is_empty()) {
         builder = builder.bearer_auth(api_key);
     }
-    let res_body: Value = builder.send().await?.json().await?;
-    let mut result: Vec<String> = res_body
-        .get("data")
-        .and_then(|v| v.as_array())
-        .map(|v| {
-            v.iter()
-                .filter_map(|v| v.get("id").and_then(|v| v.as_str().map(|v| v.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    if result.is_empty() {
-        bail!("No valid models")
+    if let Some(headers) = extra_headers {
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
     }
-    result.sort_unstable();
+
+    let res = builder.send().await?;
+    let status = res.status();
+
+    // Fallback to Ollama native /api/tags when api_base does not end with /v1 and /models returns 404
+    if status == reqwest::StatusCode::NOT_FOUND && !base.ends_with("/v1") {
+        let tags_url = format!("{base}/api/tags");
+        let mut tags_builder = client.get(&tags_url);
+        if let Some(api_key) = api_key.filter(|k| !k.is_empty()) {
+            tags_builder = tags_builder.bearer_auth(api_key);
+        }
+        let tags_res = tags_builder.send().await?;
+        let tags_status = tags_res.status();
+        if tags_status.is_success() {
+            let body: Value = tags_res.json().await?;
+            let models = extract_model_names_from_json(&body);
+            if !models.is_empty() {
+                return Ok(models);
+            }
+        }
+    }
+
+    if !status.is_success() {
+        let err_text = res.text().await.unwrap_or_default();
+        bail!("HTTP {status} from '{url}': {err_text}");
+    }
+
+    let res_body: Value = res.json().await?;
+    let result = extract_model_names_from_json(&res_body);
+    if result.is_empty() {
+        bail!("No valid models returned from '{url}'");
+    }
     Ok(result)
+}
+
+fn extract_model_names_from_json(res_body: &Value) -> Vec<String> {
+    let mut result: Vec<String> = if let Some(arr) = res_body.get("data").and_then(|v| v.as_array())
+    {
+        arr.iter()
+            .filter_map(|v| {
+                v.get("id")
+                    .or_else(|| v.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(|v| v.to_string())
+            })
+            .collect()
+    } else if let Some(arr) = res_body.get("models").and_then(|v| v.as_array()) {
+        arr.iter()
+            .filter_map(|v| {
+                v.get("name")
+                    .or_else(|| v.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(|v| v.strip_prefix("models/").unwrap_or(v).to_string())
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    result.sort_unstable();
+    result.dedup();
+    result
 }
 
 #[derive(Debug, Clone, Default)]

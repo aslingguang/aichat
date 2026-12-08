@@ -455,5 +455,5 @@ _die() {
     exit 1
 }
 
-# See more details at https://github.com/sigoden/argc
+# See more details at https://github.com/aslinggaung/argc
 eval "$(argc --argc-eval "$0" "$@")"

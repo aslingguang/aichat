@@ -61,14 +61,14 @@ impl Model {
             Some(model_name) => {
                 if let Some(model) = models.iter().find(|v| v.id() == model_id) {
                     if model.model_type() == model_type {
-                        return Ok((*model).clone());
+                        return Ok(model.clone());
                     } else {
                         bail!("Model '{model_id}' is not a {model_type} model")
                     }
                 }
                 if list_client_names(config)
                     .into_iter()
-                    .any(|v| *v == client_name)
+                    .any(|v| v == client_name)
                     && model_type.can_create_from_name()
                 {
                     let mut new_model = Self::new(client_name, model_name);
@@ -81,7 +81,7 @@ impl Model {
                     .iter()
                     .find(|v| v.client_name == client_name && v.model_type() == model_type)
                 {
-                    return Ok((*found).clone());
+                    return Ok(found.clone());
                 }
             }
         };

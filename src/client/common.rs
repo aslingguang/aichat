@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     config::{Config, GlobalConfig, Input},
     function::{eval_tool_calls, FunctionDeclaration, ToolCall, ToolResult},
+    i18n::tr,
     render::render_stream,
     utils::*,
 };
@@ -375,7 +376,7 @@ pub async fn create_openai_compatible_client_config(
         .unwrap_or("http(s)://{API_ADDR}/v1");
 
     let name = if client == OpenAICompatibleClient::NAME {
-        let value = prompt_input_string("Provider Name", true, None)?;
+        let value = prompt_input_string(tr("Provider Name", "服务商名称"), true, None)?;
         value.replace(' ', "-")
     } else {
         client.to_string()
@@ -387,13 +388,17 @@ pub async fn create_openai_compatible_client_config(
     });
 
     let api_base = if api_base.contains('{') {
-        prompt_input_string("API Base", true, Some(&format!("e.g. {api_base}")))?
+        prompt_input_string(
+            tr("API Base", "API 地址"),
+            true,
+            Some(&format!("e.g. {api_base}")),
+        )?
     } else {
         api_base.to_string()
     };
     config["api_base"] = api_base.into();
 
-    let api_key = prompt_input_string("API Key", false, None)?;
+    let api_key = prompt_input_string(tr("API Key", "API 密钥"), false, None)?;
     if !api_key.is_empty() {
         config["api_key"] = api_key.into();
     }
@@ -412,7 +417,7 @@ pub async fn call_chat_completions(
 ) -> Result<(String, Vec<ToolResult>)> {
     let ret = abortable_run_with_spinner(
         client.chat_completions(input.clone()),
-        "Generating",
+        tr("Generating", "正在生成"),
         abort_signal,
     )
     .await;
@@ -539,6 +544,278 @@ pub fn json_str_from_map<'a>(
     map.get(field_name).and_then(|v| v.as_str())
 }
 
+pub fn infer_model_data(name: &str) -> ModelData {
+    let lower = name.to_lowercase();
+    let mut data = ModelData::new(name);
+    if lower.contains("rank") {
+        data.model_type = "reranker".into();
+    } else if let Ok(true) = EMBEDDING_MODEL_RE.is_match(&lower) {
+        data.model_type = "embedding".into();
+        data.default_chunk_size = Some(1000);
+        data.max_batch_size = Some(100);
+    } else if lower.contains("vision") {
+        data.supports_vision = true;
+    }
+    data
+}
+
+pub fn client_config_info(client_config: &ClientConfig) -> Option<(String, bool, Vec<String>)> {
+    let is_builtin_provider = |name: &str| {
+        ALL_PROVIDER_MODELS
+            .iter()
+            .any(|v| v.provider == name || name.starts_with(&v.provider))
+    };
+
+    match client_config {
+        ClientConfig::OpenAICompatibleConfig(c) => {
+            let name = OpenAICompatibleClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            let is_default_target = !c.models.is_empty() || !is_builtin_provider(&name);
+            Some((name, is_default_target, existing))
+        }
+        ClientConfig::OpenAIConfig(c) => {
+            let name = OpenAIClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            let is_default_target = !c.models.is_empty() || c.api_base.is_some();
+            Some((name, is_default_target, existing))
+        }
+        ClientConfig::GeminiConfig(c) => {
+            let name = GeminiClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            let is_default_target = !c.models.is_empty() || c.api_base.is_some();
+            Some((name, is_default_target, existing))
+        }
+        ClientConfig::ClaudeConfig(c) => {
+            let name = ClaudeClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            let is_default_target = !c.models.is_empty() || c.api_base.is_some();
+            Some((name, is_default_target, existing))
+        }
+        ClientConfig::CohereConfig(c) => {
+            let name = CohereClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            let is_default_target = !c.models.is_empty() || c.api_base.is_some();
+            Some((name, is_default_target, existing))
+        }
+        ClientConfig::AzureOpenAIConfig(c) => {
+            let name = AzureOpenAIClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            Some((name, false, existing))
+        }
+        ClientConfig::VertexAIConfig(c) => {
+            let name = VertexAIClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            Some((name, false, existing))
+        }
+        ClientConfig::BedrockConfig(c) => {
+            let name = BedrockClient::name(c).to_string();
+            let existing: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            Some((name, false, existing))
+        }
+        ClientConfig::Unknown => None,
+    }
+}
+
+fn resolve_client_env(client_name: &str, field: &str) -> Option<String> {
+    let env_name = format!("{client_name}_{field}").to_ascii_uppercase();
+    std::env::var(&env_name)
+        .ok()
+        .or_else(|| {
+            let normalized = format!("{}_{}", normalize_env_name(client_name), field.to_ascii_uppercase());
+            std::env::var(&normalized).ok()
+        })
+        .filter(|v| !v.is_empty())
+}
+
+pub async fn fetch_models_for_client(
+    config: &Config,
+    client_config: &ClientConfig,
+) -> Result<Vec<String>> {
+    match client_config {
+        ClientConfig::OpenAICompatibleConfig(c) => {
+            let name = OpenAICompatibleClient::name(c);
+            let api_base = resolve_client_env(name, "api_base")
+                .or_else(|| c.api_base.clone())
+                .or_else(|| {
+                    OPENAI_COMPATIBLE_PROVIDERS
+                        .into_iter()
+                        .find_map(|(p, base)| if p == name { Some(base.to_string()) } else { None })
+                })
+                .ok_or_else(|| anyhow::anyhow!("Missing 'api_base' for client '{name}'"))?;
+            let api_key = resolve_client_env(name, "api_key").or_else(|| c.api_key.clone());
+            let http_client = build_http_client(
+                c.extra.as_ref().and_then(|v| v.proxy.as_deref()),
+                c.extra.as_ref().and_then(|v| v.connect_timeout),
+                config.user_agent.as_deref(),
+            )?;
+            fetch_models_with_client(&http_client, &api_base, api_key.as_deref(), None).await
+        }
+        ClientConfig::OpenAIConfig(c) => {
+            let name = OpenAIClient::name(c);
+            let api_base = resolve_client_env(name, "api_base")
+                .or_else(|| c.api_base.clone())
+                .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+            let api_key = resolve_client_env(name, "api_key").or_else(|| c.api_key.clone());
+            let http_client = build_http_client(
+                c.extra.as_ref().and_then(|v| v.proxy.as_deref()),
+                c.extra.as_ref().and_then(|v| v.connect_timeout),
+                config.user_agent.as_deref(),
+            )?;
+            let mut extra_headers = Vec::new();
+            if let Some(org_id) = c.organization_id.as_deref() {
+                extra_headers.push(("OpenAI-Organization", org_id));
+            }
+            fetch_models_with_client(
+                &http_client,
+                &api_base,
+                api_key.as_deref(),
+                if extra_headers.is_empty() {
+                    None
+                } else {
+                    Some(&extra_headers)
+                },
+            )
+            .await
+        }
+        ClientConfig::GeminiConfig(c) => {
+            let name = GeminiClient::name(c);
+            let api_base = resolve_client_env(name, "api_base")
+                .or_else(|| c.api_base.clone())
+                .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta".to_string());
+            let api_key = resolve_client_env(name, "api_key")
+                .or_else(|| c.api_key.clone())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'api_key' for client '{name}'"))?;
+            let http_client = build_http_client(
+                c.extra.as_ref().and_then(|v| v.proxy.as_deref()),
+                c.extra.as_ref().and_then(|v| v.connect_timeout),
+                config.user_agent.as_deref(),
+            )?;
+            let url = format!("{}/models", api_base.trim_end_matches('/'));
+            let res = http_client
+                .get(&url)
+                .header("x-goog-api-key", api_key)
+                .send()
+                .await?;
+            let status = res.status();
+            if !status.is_success() {
+                let err_text = res.text().await.unwrap_or_default();
+                bail!("HTTP {status} from '{url}': {err_text}");
+            }
+            let res_body: Value = res.json().await?;
+            let mut result: Vec<String> = res_body
+                .get("models")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.get("name")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            result.sort_unstable();
+            result.dedup();
+            if result.is_empty() {
+                bail!("No valid models returned from '{url}'");
+            }
+            Ok(result)
+        }
+        ClientConfig::ClaudeConfig(c) => {
+            let name = ClaudeClient::name(c);
+            let api_base = resolve_client_env(name, "api_base")
+                .or_else(|| c.api_base.clone())
+                .unwrap_or_else(|| "https://api.anthropic.com/v1".to_string());
+            let api_key = resolve_client_env(name, "api_key")
+                .or_else(|| c.api_key.clone())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'api_key' for client '{name}'"))?;
+            let http_client = build_http_client(
+                c.extra.as_ref().and_then(|v| v.proxy.as_deref()),
+                c.extra.as_ref().and_then(|v| v.connect_timeout),
+                config.user_agent.as_deref(),
+            )?;
+            let url = format!("{}/models", api_base.trim_end_matches('/'));
+            let res = http_client
+                .get(&url)
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await?;
+            let status = res.status();
+            if !status.is_success() {
+                let err_text = res.text().await.unwrap_or_default();
+                bail!("HTTP {status} from '{url}': {err_text}");
+            }
+            let res_body: Value = res.json().await?;
+            let mut result: Vec<String> = res_body
+                .get("data")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            result.sort_unstable();
+            result.dedup();
+            if result.is_empty() {
+                bail!("No valid models returned from '{url}'");
+            }
+            Ok(result)
+        }
+        ClientConfig::CohereConfig(c) => {
+            let name = CohereClient::name(c);
+            let api_base = resolve_client_env(name, "api_base")
+                .or_else(|| c.api_base.clone())
+                .unwrap_or_else(|| "https://api.cohere.ai/v2".to_string());
+            let api_key = resolve_client_env(name, "api_key").or_else(|| c.api_key.clone());
+            let http_client = build_http_client(
+                c.extra.as_ref().and_then(|v| v.proxy.as_deref()),
+                c.extra.as_ref().and_then(|v| v.connect_timeout),
+                config.user_agent.as_deref(),
+            )?;
+            fetch_models_with_client(&http_client, &api_base, api_key.as_deref(), None).await
+        }
+        ClientConfig::AzureOpenAIConfig(c) => {
+            bail!(
+                "{} '{}'",
+                tr(
+                    "Automatic model discovery is not supported for azure-openai client",
+                    "azure-openai 客户端不支持自动拉取模型列表："
+                ),
+                AzureOpenAIClient::name(c)
+            )
+        }
+        ClientConfig::VertexAIConfig(c) => {
+            bail!(
+                "{} '{}'",
+                tr(
+                    "Automatic model discovery is not supported for vertexai client",
+                    "vertexai 客户端不支持自动拉取模型列表："
+                ),
+                VertexAIClient::name(c)
+            )
+        }
+        ClientConfig::BedrockConfig(c) => {
+            bail!(
+                "{} '{}'",
+                tr(
+                    "Automatic model discovery is not supported for bedrock client",
+                    "bedrock 客户端不支持自动拉取模型列表："
+                ),
+                BedrockClient::name(c)
+            )
+        }
+        ClientConfig::Unknown => {
+            bail!(
+                "{}",
+                tr("Unknown client configuration", "未知的客户端配置")
+            )
+        }
+    }
+}
+
 async fn set_client_models_config(client_config: &mut Value, client: &str) -> Result<String> {
     if let Some(provider) = ALL_PROVIDER_MODELS.iter().find(|v| v.provider == client) {
         let models: Vec<String> = provider
@@ -566,34 +843,43 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
     ) {
         match abortable_run_with_spinner(
             fetch_models(api_base, api_key.as_deref()),
-            "Fetching models",
+            tr("Fetching models", "正在获取模型列表"),
             create_abort_signal(),
         )
         .await
         {
             Ok(fetched_models) => {
-                model_names = MultiSelect::new("LLMs to include (required):", fetched_models)
-                    .with_validator(|list: &[ListOption<&String>]| {
-                        if list.is_empty() {
-                            Ok(Validation::Invalid(
-                                "At least one item must be selected".into(),
-                            ))
-                        } else {
-                            Ok(Validation::Valid)
-                        }
-                    })
-                    .prompt()?;
+                model_names = MultiSelect::new(
+                    tr("LLMs to include (required):", "选择要包含的模型（必选）："),
+                    fetched_models,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one item must be selected", "至少需要选择一项").into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?;
             }
             Err(err) => {
-                eprintln!("✗ Fetch models failed: {err}");
+                eprintln!(
+                    "✗ {}: {err}",
+                    tr("Fetch models failed", "获取模型列表失败")
+                );
             }
         }
     }
     if model_names.is_empty() {
         model_names = prompt_input_string(
-            "LLMs to add",
+            tr("LLMs to add", "要添加的模型"),
             true,
-            Some("Separated by commas, e.g. llama3.3,qwen2.5"),
+            Some(tr(
+                "Separated by commas, e.g. llama3.3,qwen2.5",
+                "多个模型用逗号分隔，例如 llama3.3,qwen2.5",
+            )),
         )?
         .split(',')
         .filter_map(|v| {
@@ -607,34 +893,19 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
         .collect::<Vec<_>>();
     }
     if model_names.is_empty() {
-        bail!("No models");
+        bail!("{}", tr("No models", "没有模型"));
     }
     let models: Vec<Value> = model_names
         .iter()
         .map(|v| {
-            let l = v.to_lowercase();
-            if l.contains("rank") {
-                json!({
-                    "name": v,
-                    "type": "reranker",
-                })
-            } else if let Ok(true) = EMBEDDING_MODEL_RE.is_match(&l) {
-                json!({
-                    "name": v,
-                    "type": "embedding",
-                    "default_chunk_size": 1000,
-                    "max_batch_size": 100
-                })
-            } else if v.contains("vision") {
-                json!({
-                    "name": v,
-                    "supports_vision": true
-                })
-            } else {
-                json!({
-                    "name": v,
-                })
+            let mut val = serde_json::to_value(infer_model_data(v))
+                .unwrap_or_else(|_| json!({ "name": v }));
+            if val.get("type").and_then(|t| t.as_str()) == Some("chat") {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.remove("type");
+                }
             }
+            val
         })
         .collect();
     client_config["models"] = models.into();
@@ -644,12 +915,16 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
 
 fn select_model(model_names: Vec<String>) -> Result<String> {
     if model_names.is_empty() {
-        bail!("No models");
+        bail!("{}", tr("No models", "没有模型"));
     }
     let model = if model_names.len() == 1 {
         model_names[0].clone()
     } else {
-        Select::new("Default Model (required):", model_names).prompt()?
+        Select::new(
+            tr("Default Model (required):", "默认模型（必选）："),
+            model_names,
+        )
+        .prompt()?
     };
     Ok(model)
 }
@@ -660,13 +935,13 @@ fn prompt_input_string(
     help_message: Option<&str>,
 ) -> anyhow::Result<String> {
     let desc = if required {
-        format!("{desc} (required):")
+        format!("{desc} {}:", tr("(required)", "（必填）"))
     } else {
-        format!("{desc} (optional):")
+        format!("{desc} {}:", tr("(optional)", "（可选）"))
     };
     let mut text = Text::new(&desc);
     if required {
-        text = text.with_validator(required!("This field is required"))
+        text = text.with_validator(required!(tr("This field is required", "此项为必填")))
     }
     if let Some(help_message) = help_message {
         text = text.with_help_message(help_message);

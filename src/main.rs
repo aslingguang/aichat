@@ -2,6 +2,7 @@ mod cli;
 mod client;
 mod config;
 mod function;
+mod i18n;
 mod rag;
 mod render;
 mod repl;
@@ -20,6 +21,7 @@ use crate::config::{
     ensure_parent_exists, list_agents, load_env_file, macro_execute, Config, GlobalConfig, Input,
     WorkingMode, CODE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE, TEMP_SESSION_NAME,
 };
+use crate::i18n::{resolve_lang_value, set_lang, tr};
 use crate::render::render_error;
 use crate::repl::Repl;
 use crate::utils::*;
@@ -34,7 +36,8 @@ use std::{env, process, sync::Arc};
 #[tokio::main]
 async fn main() -> Result<()> {
     load_env_file()?;
-    let cli = Cli::parse();
+    i18n::init_startup_lang();
+    let cli = Cli::parse_localized();
     let text = cli.text()?;
     let working_mode = if cli.serve.is_some() {
         WorkingMode::Serve
@@ -45,6 +48,9 @@ async fn main() -> Result<()> {
     };
     let info_flag = cli.info
         || cli.sync_models
+        || cli.update_models.is_some()
+        || cli.set_default_model.is_some()
+        || cli.set_language.is_some()
         || cli.list_models
         || cli.list_roles
         || cli.list_agents
@@ -53,6 +59,15 @@ async fn main() -> Result<()> {
         || cli.list_sessions;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
+    if let Some(ref lang) = cli.language {
+        match resolve_lang_value(lang) {
+            Ok(resolved) => set_lang(resolved),
+            Err(err) => {
+                render_error(err);
+                std::process::exit(1);
+            }
+        }
+    }
     if let Err(err) = run(config, cli, text).await {
         render_error(err);
         std::process::exit(1);
@@ -66,6 +81,34 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     if cli.sync_models {
         let url = config.read().sync_models_url();
         return Config::sync_models(&url, abort_signal.clone()).await;
+    }
+
+    let mut handled_management_cmd = false;
+    if let Some(lang_arg) = &cli.set_language {
+        Config::set_default_language(lang_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(target_client) = &cli.update_models {
+        Config::update_models(
+            &config,
+            target_client.as_deref(),
+            cli.all,
+            abort_signal.clone(),
+        )
+        .await?;
+        let refreshed = Config::init(WorkingMode::Cmd, true).await?;
+        *config.write() = refreshed;
+        if let Some(ref lang) = cli.language {
+            set_lang(resolve_lang_value(lang)?);
+        }
+        handled_management_cmd = true;
+    }
+    if let Some(model_arg) = &cli.set_default_model {
+        Config::set_default_model(&config, model_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if handled_management_cmd && !cli.list_models && !cli.info {
+        return Ok(());
     }
 
     if cli.list_models {
@@ -185,7 +228,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         }
         true => {
             if !*IS_STDOUT_TERMINAL {
-                bail!("No TTY for REPL")
+                bail!("{}", tr("No TTY for REPL", "当前环境没有交互终端 (TTY)，无法启动 REPL"))
             }
             start_interactive(&config).await
         }
@@ -283,7 +326,8 @@ async fn shell_execute(
                     process::exit(code);
                 }
                 'r' => {
-                    let revision = Text::new("Enter your revision:").prompt()?;
+                    let revision =
+                        Text::new(tr("Enter your revision:", "请输入修改要求：")).prompt()?;
                     let text = format!("{}\n{revision}", input.text());
                     input.set_text(text);
                     return shell_execute(config, shell, input, abort_signal.clone()).await;
@@ -313,7 +357,13 @@ async fn shell_execute(
                 }
                 'c' => {
                     set_text(&eval_str)?;
-                    println!("{}", dimmed_text("✓ Copied the command."));
+                    println!(
+                        "{}",
+                        dimmed_text(&format!(
+                            "✓ {}",
+                            tr("Copied the command.", "已复制命令到剪贴板。")
+                        ))
+                    );
                 }
                 _ => {}
             }
@@ -344,7 +394,7 @@ async fn create_input(
         .await?
     };
     if input.is_empty() {
-        bail!("No input");
+        bail!("{}", tr("No input", "没有输入内容"));
     }
     Ok(input)
 }

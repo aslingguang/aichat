@@ -11,6 +11,7 @@ use crate::config::{
     macro_execute, AgentVariables, AssertState, Config, GlobalConfig, Input, LastMessage,
     StateFlags,
 };
+use crate::i18n::tr;
 use crate::render::render_error;
 use crate::utils::{
     abortable_run_with_spinner, create_abort_signal, dimmed_text, set_text, temp_file, AbortSignal,
@@ -33,37 +34,43 @@ const MENU_NAME: &str = "completion_menu";
 
 static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
     [
-        ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
-        ReplCommand::new(".info", "Show system info", AssertState::pass()),
+        ReplCommand::new(".help", "Show this help guide", "显示此帮助指南", AssertState::pass()),
+        ReplCommand::new(".info", "Show system info", "显示系统与配置信息", AssertState::pass()),
         ReplCommand::new(
             ".edit config",
             "Modify configuration file",
+            "编辑配置文件",
             AssertState::False(StateFlags::AGENT),
         ),
-        ReplCommand::new(".model", "Switch LLM model", AssertState::pass()),
+        ReplCommand::new(".model", "Switch LLM model", "切换当前 LLM 模型", AssertState::pass()),
         ReplCommand::new(
             ".prompt",
             "Set a temporary role using a prompt",
+            "使用提示词设置临时角色",
             AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".role",
             "Create or switch to a role",
+            "创建或切换到指定角色",
             AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".info role",
             "Show role info",
+            "显示当前角色信息",
             AssertState::True(StateFlags::ROLE),
         ),
         ReplCommand::new(
             ".edit role",
             "Modify current role",
+            "修改当前角色",
             AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".save role",
             "Save current role to file",
+            "保存当前角色到文件",
             AssertState::TrueFalse(
                 StateFlags::ROLE,
                 StateFlags::SESSION_EMPTY | StateFlags::SESSION,
@@ -72,118 +79,140 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
         ReplCommand::new(
             ".exit role",
             "Exit active role",
+            "退出当前角色",
             AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".session",
             "Start or switch to a session",
+            "开启或切换到会话",
             AssertState::False(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".empty session",
             "Clear session messages",
+            "清空当前会话消息",
             AssertState::True(StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".compress session",
             "Compress session messages",
+            "压缩当前会话消息",
             AssertState::True(StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".info session",
             "Show session info",
+            "显示当前会话信息",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".edit session",
             "Modify current session",
+            "编辑当前会话",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".save session",
             "Save current session to file",
+            "保存当前会话到文件",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".exit session",
             "Exit active session",
+            "退出当前会话",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
-        ReplCommand::new(".agent", "Use an agent", AssertState::bare()),
+        ReplCommand::new(".agent", "Use an agent", "启用智能体 (Agent)", AssertState::bare()),
         ReplCommand::new(
             ".starter",
             "Use a conversation starter",
+            "使用预设对话开场白",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".edit agent-config",
             "Modify agent configuration file",
+            "修改智能体配置文件",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".info agent",
             "Show agent info",
+            "显示当前智能体信息",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".exit agent",
             "Leave agent",
+            "退出当前智能体",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".rag",
             "Initialize or access RAG",
+            "初始化或进入 RAG 知识库",
             AssertState::False(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".edit rag-docs",
             "Add or remove documents from an existing RAG",
+            "增删当前 RAG 中的文档",
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".rebuild rag",
             "Rebuild RAG for document changes",
+            "重建 RAG 索引以同步文档变更",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".sources rag",
             "Show citation sources used in last query",
+            "显示上次查询引用的来源",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".info rag",
             "Show RAG info",
+            "显示当前 RAG 信息",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".exit rag",
             "Leave RAG",
+            "退出当前 RAG",
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
         ),
-        ReplCommand::new(".macro", "Execute a macro", AssertState::pass()),
+        ReplCommand::new(".macro", "Execute a macro", "执行宏命令", AssertState::pass()),
         ReplCommand::new(
             ".file",
             "Include files, directories, URLs or commands",
+            "附加文件、目录、URL 或命令输出",
             AssertState::pass(),
         ),
         ReplCommand::new(
             ".continue",
             "Continue previous response",
+            "继续生成上一条回复",
             AssertState::pass(),
         ),
         ReplCommand::new(
             ".regenerate",
             "Regenerate last response",
+            "重新生成上一条回复",
             AssertState::pass(),
         ),
-        ReplCommand::new(".copy", "Copy last response", AssertState::pass()),
-        ReplCommand::new(".set", "Modify runtime settings", AssertState::pass()),
+        ReplCommand::new(".copy", "Copy last response", "复制上一条回复", AssertState::pass()),
+        ReplCommand::new(".set", "Modify runtime settings", "修改运行时设置", AssertState::pass()),
         ReplCommand::new(
             ".delete",
             "Delete roles, sessions, RAGs, or agents",
+            "删除角色、会话、RAG、宏或智能体数据",
             AssertState::pass(),
         ),
-        ReplCommand::new(".exit", "Exit REPL", AssertState::pass()),
+        ReplCommand::new(".exit", "Exit REPL", "退出交互模式", AssertState::pass()),
     ]
 });
 static COMMAND_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\.\S*)\s*").unwrap());
@@ -216,13 +245,16 @@ impl Repl {
         if AssertState::False(StateFlags::AGENT | StateFlags::RAG)
             .assert(self.config.read().state())
         {
-            print!(
-                r#"Welcome to {} {}
-Type ".help" for additional help.
-"#,
+            println!(
+                "{} {} {}\n{}",
+                tr("Welcome to", "欢迎使用"),
                 env!("CARGO_CRATE_NAME"),
                 env!("CARGO_PKG_VERSION"),
-            )
+                tr(
+                    r#"Type ".help" for additional help."#,
+                    r#"输入 ".help" 查看更多帮助。"#
+                )
+            );
         }
 
         loop {
@@ -247,7 +279,13 @@ Type ".help" for additional help.
                 }
                 Ok(Signal::CtrlC) => {
                     self.abort_signal.set_ctrlc();
-                    println!("(To exit, press Ctrl+D or enter \".exit\")\n");
+                    println!(
+                        "{}\n",
+                        tr(
+                            r#"(To exit, press Ctrl+D or enter ".exit")"#,
+                            r#"（如需退出，请按 Ctrl+D 或输入 ".exit"）"#
+                        )
+                    );
                 }
                 Ok(Signal::CtrlD) => {
                     self.abort_signal.set_ctrld();
@@ -339,17 +377,28 @@ Type ".help" for additional help.
 #[derive(Debug, Clone)]
 pub struct ReplCommand {
     name: &'static str,
-    description: &'static str,
+    description_en: &'static str,
+    description_zh: &'static str,
     state: AssertState,
 }
 
 impl ReplCommand {
-    fn new(name: &'static str, desc: &'static str, state: AssertState) -> Self {
+    fn new(
+        name: &'static str,
+        desc_en: &'static str,
+        desc_zh: &'static str,
+        state: AssertState,
+    ) -> Self {
         Self {
             name,
-            description: desc,
+            description_en: desc_en,
+            description_zh: desc_zh,
             state,
         }
+    }
+
+    pub fn description(&self) -> &'static str {
+        tr(self.description_en, self.description_zh)
     }
 
     fn is_valid(&self, flags: StateFlags) -> bool {
@@ -413,7 +462,7 @@ pub async fn run_repl_command(
                 Some(name) => {
                     config.write().set_model(name)?;
                 }
-                None => println!("Usage: .model <name>"),
+                None => println!("{}", tr("Usage: .model <name>", "用法：.model <模型名>")),
             },
             ".prompt" => match args {
                 Some(text) => {
@@ -544,11 +593,14 @@ pub async fn run_repl_command(
                 Some("session") => {
                     abortable_run_with_spinner(
                         Config::compress_session(config),
-                        "Compressing",
+                        tr("Compressing", "正在压缩会话"),
                         abort_signal.clone(),
                     )
                     .await?;
-                    println!("✓ Successfully compressed the session.");
+                    println!(
+                        "✓ {}",
+                        tr("Successfully compressed the session.", "已成功压缩会话。")
+                    );
                 }
                 _ => {
                     println!(r#"Usage: .compress session"#)
@@ -649,7 +701,10 @@ pub async fn run_repl_command(
                     Config::update(config, args)?;
                 }
                 _ => {
-                    println!("Usage: .set <key> <value>...")
+                    println!(
+                        "{}",
+                        tr("Usage: .set <key> <value>...", "用法：.set <键> <值>...")
+                    )
                 }
             },
             ".delete" => match args {
@@ -657,7 +712,13 @@ pub async fn run_repl_command(
                     Config::delete(config, args)?;
                 }
                 _ => {
-                    println!("Usage: .delete <role|session|rag|macro|agent-data>")
+                    println!(
+                        "{}",
+                        tr(
+                            "Usage: .delete <role|session|rag|macro|agent-data>",
+                            "用法：.delete <role|session|rag|macro|agent-data>"
+                        )
+                    )
                 }
             },
             ".copy" => {
@@ -759,21 +820,35 @@ async fn ask(
 }
 
 fn unknown_command() -> Result<()> {
-    bail!(r#"Unknown command. Type ".help" for additional help."#);
+    bail!(
+        "{}",
+        tr(
+            r#"Unknown command. Type ".help" for additional help."#,
+            r#"未知命令。输入 ".help" 查看更多帮助。"#
+        )
+    );
 }
 
 fn dump_repl_help() {
     let head = REPL_COMMANDS
         .iter()
-        .map(|cmd| format!("{:<24} {}", cmd.name, cmd.description))
+        .map(|cmd| format!("{:<24} {}", cmd.name, cmd.description()))
         .collect::<Vec<String>>()
         .join("\n");
     println!(
-        r###"{head}
-
-Type ::: to start multi-line editing, type ::: to finish it.
-Press Ctrl+O to open an editor for editing the input buffer.
-Press Ctrl+C to cancel the response, Ctrl+D to exit the REPL."###,
+        "{head}\n\n{}\n{}\n{}",
+        tr(
+            "Type ::: to start multi-line editing, type ::: to finish it.",
+            "输入 ::: 开始多行编辑，再次输入 ::: 结束。"
+        ),
+        tr(
+            "Press Ctrl+O to open an editor for editing the input buffer.",
+            "按 Ctrl+O 打开外部编辑器编辑输入内容。"
+        ),
+        tr(
+            "Press Ctrl+C to cancel the response, Ctrl+D to exit the REPL.",
+            "按 Ctrl+C 取消当前回复，按 Ctrl+D 退出交互模式。"
+        ),
     );
 }
 

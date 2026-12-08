@@ -19,7 +19,7 @@ assignees: ''
 <!-- A clear and concise description of what you expected to happen. -->
 
 **Logs**
-<!-- If applicable, Attach relevant log outputs that can help diagnose the issue, see https://github.com/sigoden/aichat/wiki/FAQ#how-to-log-or-debug for logging. -->
+<!-- If applicable, Attach relevant log outputs that can help diagnose the issue, see https://github.com/aslinggaung/aichat/wiki/FAQ#how-to-log-or-debug for logging. -->
 
 **Screenshots**
 <!-- If applicable, add screenshots to help explain your problem. -->

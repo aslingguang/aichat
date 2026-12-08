@@ -65,7 +65,7 @@ impl Completer for ReplCompleter {
             let span = Span::new(cmd_start, pos);
             suggestions.extend(commands.iter().map(|cmd| {
                 let name = cmd.name;
-                let description = cmd.description;
+                let description = cmd.description();
                 let has_group = self.groups.get(name).map(|v| *v > 1).unwrap_or_default();
                 let name = if has_group {
                     name.to_string()

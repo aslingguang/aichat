@@ -2,6 +2,7 @@ mod agent;
 mod input;
 mod role;
 mod session;
+mod yaml_edit;
 
 pub use self::agent::{complete_agent_variables, list_agents, Agent, AgentVariables};
 pub use self::input::Input;
@@ -11,10 +12,12 @@ pub use self::role::{
 use self::session::Session;
 
 use crate::client::{
-    create_client_config, list_client_types, list_models, ClientConfig, MessageContentToolCalls,
-    Model, ModelType, ProviderModels, OPENAI_COMPATIBLE_PROVIDERS,
+    client_config_info, create_client_config, fetch_models_for_client, infer_model_data,
+    list_all_models, list_client_types, list_models, ClientConfig, MessageContentToolCalls, Model,
+    ModelType, ProviderModels, OPENAI_COMPATIBLE_PROVIDERS,
 };
 use crate::function::{FunctionDeclaration, Functions, ToolResult};
+use crate::i18n::{normalize_lang_setting, resolve_lang_value, set_lang, tr, Lang};
 use crate::rag::Rag;
 use crate::render::{MarkdownRender, RenderOptions};
 use crate::repl::{run_repl_command, split_args_text};
@@ -66,7 +69,7 @@ const CLIENTS_FIELD: &str = "clients";
 const SERVE_ADDR: &str = "127.0.0.1:8000";
 
 const SYNC_MODELS_URL: &str =
-    "https://raw.githubusercontent.com/sigoden/aichat/refs/heads/main/models.yaml";
+    "https://raw.githubusercontent.com/aslinggaung/aichat/refs/heads/main/models.yaml";
 
 const SUMMARIZE_PROMPT: &str =
     "Summarize the discussion briefly in 200 words or less to use as a prompt for future context.";
@@ -140,6 +143,7 @@ pub struct Config {
     pub theme: Option<String>,
     pub left_prompt: Option<String>,
     pub right_prompt: Option<String>,
+    pub language: Option<String>,
 
     pub serve_addr: Option<String>,
     pub user_agent: Option<String>,
@@ -215,6 +219,7 @@ impl Default for Config {
             theme: None,
             left_prompt: None,
             right_prompt: None,
+            language: None,
 
             serve_addr: None,
             user_agent: None,
@@ -267,6 +272,12 @@ impl Config {
 
         let setup = |config: &mut Self| -> Result<()> {
             config.load_envs();
+            if let Some(ref lang_val) = config.language {
+                match resolve_lang_value(lang_val) {
+                    Ok(lang) => set_lang(lang),
+                    Err(err) => warn!("{err}"),
+                }
+            }
 
             if let Some(wrap) = config.wrap.clone() {
                 config.set_wrap(&wrap)?;
@@ -492,10 +503,457 @@ impl Config {
         let editor = self.editor()?;
         edit_file(&editor, &config_path)?;
         println!(
-            "NOTE: Remember to restart {} if there are changes made to '{}",
-            env!("CARGO_CRATE_NAME"),
+            "{} '{}' {}",
+            tr("NOTE: Remember to restart", "提示：如果修改了配置文件"),
             config_path.display(),
+            tr(
+                "if there are changes made.",
+                "，请重启程序以使更改生效。"
+            ),
         );
+        Ok(())
+    }
+
+    pub fn read_top_level_scalar(content: &str, key: &str) -> Option<String> {
+        yaml_edit::read_top_level_scalar(content, key)
+    }
+
+    pub async fn update_models(
+        config: &GlobalConfig,
+        target_client: Option<&str>,
+        sync_all: bool,
+        abort_signal: AbortSignal,
+    ) -> Result<()> {
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let cfg_snapshot = config.read().clone();
+        let mut targets: Vec<(usize, String, ClientConfig, Vec<String>)> = Vec::new();
+        let mut all_names: Vec<String> = Vec::new();
+
+        for (idx, client_cfg) in cfg_snapshot.clients.iter().enumerate() {
+            if let Some((name, is_default_target, existing_models)) = client_config_info(client_cfg)
+            {
+                all_names.push(name.clone());
+                let matched = match target_client {
+                    Some(target) => name == target,
+                    None => is_default_target,
+                };
+                if matched {
+                    targets.push((idx, name, client_cfg.clone(), existing_models));
+                }
+            }
+        }
+
+        if let Some(target) = target_client {
+            if targets.is_empty() {
+                bail!(
+                    "{} '{target}'. {}: {}",
+                    tr("Client not found in config.yaml:", "config.yaml 中未找到客户端"),
+                    tr("Configured clients", "已配置的客户端"),
+                    if all_names.is_empty() {
+                        tr("(none)", "（无）").to_string()
+                    } else {
+                        all_names.join(", ")
+                    }
+                );
+            }
+        } else if targets.is_empty() {
+            println!(
+                "{}",
+                tr(
+                    "No custom/local API clients with updatable models were found. Specify a client explicitly with `aichat --update-models <CLIENT>`.",
+                    "未找到需要自动更新的自定义/本地 API 客户端。如需更新内置服务商，请显式指定：`aichat --update-models <CLIENT>`。"
+                )
+            );
+            return Ok(());
+        }
+
+        if !sync_all && !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Interactive selection requires a TTY. Pass `--all` to sync all fetched models non-interactively.",
+                    "交互式勾选需要终端 TTY。非交互环境下请添加 `--all` 参数直接同步全部模型。"
+                )
+            );
+        }
+
+        let mut raw_content = read_to_string(&config_path)
+            .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
+        let original_content = raw_content.clone();
+
+        let single_target = target_client.is_some() && targets.len() == 1;
+        let current_model_id = cfg_snapshot.model_id.clone();
+        let mut updated_clients = 0usize;
+        let mut failed_clients = 0usize;
+        let mut any_default_removed = false;
+
+        for (idx, client_name, client_cfg, existing_models) in targets {
+            let spinner_msg = format!(
+                "{} [{client_name}]",
+                tr("Fetching models for", "正在获取模型列表")
+            );
+            let fetched_res = abortable_run_with_spinner(
+                fetch_models_for_client(&cfg_snapshot, &client_cfg),
+                &spinner_msg,
+                abort_signal.clone(),
+            )
+            .await;
+
+            let fetched_models = match fetched_res {
+                Ok(models) => models,
+                Err(err) => {
+                    failed_clients += 1;
+                    if single_target {
+                        return Err(err).with_context(|| {
+                            format!(
+                                "{} '{client_name}'",
+                                tr(
+                                    "Failed to fetch models for client",
+                                    "获取客户端模型列表失败"
+                                )
+                            )
+                        });
+                    }
+                    eprintln!(
+                        "✗ [{client_name}] {}: {err}",
+                        tr("Fetch models failed", "获取模型列表失败")
+                    );
+                    continue;
+                }
+            };
+
+            let selected_models = if sync_all {
+                fetched_models
+            } else {
+                let existing_set: HashSet<&str> =
+                    existing_models.iter().map(|s| s.as_str()).collect();
+                let mut defaults: Vec<usize> = fetched_models
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, m)| {
+                        if existing_set.contains(m.as_str()) {
+                            Some(i)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if defaults.is_empty() && existing_models.is_empty() {
+                    defaults = (0..fetched_models.len()).collect();
+                }
+
+                let prompt = format!(
+                    "[{client_name}] {}",
+                    tr(
+                        "Select models to keep/sync (Space to toggle, Enter to confirm):",
+                        "勾选要保留/同步的模型（空格切换，回车确认）："
+                    )
+                );
+                let help = tr(
+                    "Type to filter, Space to select/unselect, Ctrl+R to toggle all",
+                    "输入关键字筛选，空格勾选/取消，↑↓移动，回车确认"
+                );
+                MultiSelect::new(&prompt, fetched_models)
+                    .with_default(&defaults)
+                    .with_help_message(help)
+                    .with_validator(|list: &[ListOption<&String>]| {
+                        if list.is_empty() {
+                            Ok(Validation::Invalid(
+                                tr("At least one model must be selected", "至少需要选择一个模型")
+                                    .into(),
+                            ))
+                        } else {
+                            Ok(Validation::Valid)
+                        }
+                    })
+                    .prompt()?
+            };
+
+            let (next_content, stats) = yaml_edit::update_client_models(
+                &raw_content,
+                idx,
+                &client_name,
+                &selected_models,
+                infer_model_data,
+            )?;
+            raw_content = next_content;
+            updated_clients += 1;
+
+            if stats
+                .removed
+                .iter()
+                .any(|m| format!("{client_name}:{m}") == current_model_id)
+            {
+                any_default_removed = true;
+            }
+
+            println!(
+                "• [{client_name}] +{added} / -{removed} / ={kept}",
+                added = stats.added.len(),
+                removed = stats.removed.len(),
+                kept = stats.kept.len()
+            );
+            if !stats.added.is_empty() {
+                println!(
+                    "  {}: {}",
+                    tr("Added", "新增"),
+                    stats.added.join(", ")
+                );
+            }
+            if !stats.removed.is_empty() {
+                println!(
+                    "  {}: {}",
+                    tr("Removed", "移除"),
+                    stats.removed.join(", ")
+                );
+            }
+        }
+
+        if raw_content != original_content {
+            yaml_edit::write_config_file(&config_path, &raw_content)?;
+            println!(
+                "✓ {} '{}'",
+                tr("Updated", "已更新"),
+                config_path.display()
+            );
+        } else if updated_clients > 0 {
+            println!("{}", tr("No model changes.", "模型列表无变化。"));
+        }
+
+        if any_default_removed {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {} '{}'. {}",
+                    tr("Current default model was removed:", "当前默认模型已被移除："),
+                    current_model_id,
+                    tr(
+                        "Run `aichat --set-default-model` to choose a new default model.",
+                        "请运行 `aichat --set-default-model` 重新设置默认模型。"
+                    )
+                ))
+            );
+        }
+
+        if updated_clients == 0 && failed_clients > 0 {
+            bail!(
+                "{}",
+                tr(
+                    "Failed to update models for all target clients.",
+                    "所有目标客户端的模型更新均失败。"
+                )
+            );
+        }
+
+        Ok(())
+    }
+
+    pub fn set_default_model(config: &GlobalConfig, model_arg: Option<&str>) -> Result<()> {
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let fresh_cfg = Self::load_from_file(&config_path)?;
+        let chat_models = list_models(&fresh_cfg, ModelType::Chat);
+        if chat_models.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No available chat models found in config.yaml",
+                    "config.yaml 中没有可用的对话模型"
+                )
+            );
+        }
+
+        let target_model_id = match model_arg {
+            Some(input) => {
+                if let Some(found) = chat_models.iter().find(|m| m.id() == input) {
+                    found.id()
+                } else if !input.contains(':') {
+                    if let Some(found) = chat_models.iter().find(|m| m.client_name() == input) {
+                        found.id()
+                    } else {
+                        bail!(
+                            "{} '{input}'. {}",
+                            tr("Unknown chat model", "未知的对话模型"),
+                            tr(
+                                "Run `aichat --list-models` to see available models.",
+                                "请运行 `aichat --list-models` 查看可用模型。"
+                            )
+                        );
+                    }
+                } else {
+                    let retrieved = Model::retrieve_model(&fresh_cfg, input, ModelType::Chat)?;
+                    let client_has_models = list_all_models(&fresh_cfg)
+                        .iter()
+                        .any(|m| m.client_name() == retrieved.client_name());
+                    if client_has_models {
+                        bail!(
+                            "{} '{input}'. {}",
+                            tr("Unknown chat model", "未知的对话模型"),
+                            tr(
+                                "Run `aichat --list-models` to see available models.",
+                                "请运行 `aichat --list-models` 查看可用模型。"
+                            )
+                        );
+                    }
+                    println!(
+                        "{}",
+                        warning_text(&format!(
+                            "⚠ {} '{}'",
+                            tr(
+                                "Client has no explicit model list; setting model anyway:",
+                                "该客户端未配置显式模型列表，仍将写入默认模型："
+                            ),
+                            retrieved.id()
+                        ))
+                    );
+                    retrieved.id()
+                }
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive model selection requires a TTY. Pass `--set-default-model <MODEL>`.",
+                            "交互式选择默认模型需要终端 TTY。请使用 `--set-default-model <MODEL>` 指定模型。"
+                        )
+                    );
+                }
+                let model_ids: Vec<String> = chat_models.iter().map(|m| m.id()).collect();
+                let starting_cursor = model_ids
+                    .iter()
+                    .position(|id| id == &fresh_cfg.model_id)
+                    .unwrap_or(0);
+                Select::new(
+                    tr("Select default chat model:", "选择默认对话模型："),
+                    model_ids,
+                )
+                .with_starting_cursor(starting_cursor)
+                .prompt()?
+            }
+        };
+
+        let raw_content = read_to_string(&config_path)
+            .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
+        let updated = yaml_edit::set_top_level_scalar(&raw_content, "model", &target_model_id)?;
+        yaml_edit::write_config_file(&config_path, &updated)?;
+
+        {
+            let mut guard = config.write();
+            guard.model_id = target_model_id.clone();
+            if let Ok(model) = Model::retrieve_model(&fresh_cfg, &target_model_id, ModelType::Chat) {
+                guard.model = model;
+            }
+        }
+
+        println!(
+            "✓ {} '{target_model_id}'.",
+            tr("Default model set to", "已将默认模型设置为")
+        );
+
+        let env_key = get_env_name("model");
+        if env::var(&env_key).is_ok() {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {} {env_key} {}",
+                    tr("Note: environment variable", "提示：检测到环境变量"),
+                    tr(
+                        "is set and will override config.yaml.",
+                        "已设置，运行时将优先于 config.yaml 中的默认模型。"
+                    )
+                ))
+            );
+        }
+
+        Ok(())
+    }
+
+    pub fn set_default_language(lang_arg: Option<&str>) -> Result<()> {
+        let setting = match lang_arg {
+            Some(v) => normalize_lang_setting(v)?,
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive language selection requires a TTY. Pass `--set-language <en|zh|auto>`.",
+                            "交互式语言设置需要终端 TTY。请使用 `--set-language <en|zh|auto>`。"
+                        )
+                    );
+                }
+                let options = vec![
+                    "en   - English",
+                    "zh   - 简体中文",
+                    "auto - Follow system locale / 跟随系统语言",
+                ];
+                let selected = Select::new(
+                    tr("Select display language:", "选择默认显示语言："),
+                    options,
+                )
+                .prompt()?;
+                if selected.starts_with("zh") {
+                    "zh"
+                } else if selected.starts_with("auto") {
+                    "auto"
+                } else {
+                    "en"
+                }
+            }
+        };
+
+        let resolved = resolve_lang_value(setting)?;
+        set_lang(resolved);
+
+        let config_path = Self::config_file();
+        if !config_path.exists() {
+            bail!(
+                "{} '{}'",
+                tr("Config file not found at", "未找到配置文件"),
+                config_path.display()
+            );
+        }
+
+        let raw_content = read_to_string(&config_path)
+            .with_context(|| format!("Failed to read '{}'", config_path.display()))?;
+        let updated = yaml_edit::set_top_level_scalar(&raw_content, "language", setting)?;
+        yaml_edit::write_config_file(&config_path, &updated)?;
+
+        println!(
+            "✓ {} '{setting}'.",
+            tr("Default language set to", "已将默认显示语言设置为")
+        );
+
+        let env_key = get_env_name("language");
+        if env::var(&env_key).is_ok() {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {} {env_key} {}",
+                    tr("Note: environment variable", "提示：检测到环境变量"),
+                    tr(
+                        "is set and will override config.yaml.",
+                        "已设置，运行时将优先于 config.yaml。"
+                    )
+                ))
+            );
+        }
+
         Ok(())
     }
 
@@ -606,6 +1064,7 @@ impl Config {
             ("wrap_code", self.wrap_code.to_string()),
             ("highlight", self.highlight.to_string()),
             ("theme", format_option_value(&self.theme)),
+            ("language", format_option_value(&self.language)),
             ("config_file", display_path(&Self::config_file())),
             ("env_file", display_path(&Self::env_file())),
             ("roles_dir", display_path(&Self::roles_dir())),
@@ -689,6 +1148,17 @@ impl Config {
                 let value = value.parse().with_context(|| "Invalid value")?;
                 config.write().highlight = value;
             }
+            "language" => {
+                if value == "null" {
+                    config.write().language = None;
+                    set_lang(Lang::En);
+                } else {
+                    let normalized = normalize_lang_setting(value)?;
+                    let resolved = resolve_lang_value(normalized)?;
+                    config.write().language = Some(normalized.to_string());
+                    set_lang(resolved);
+                }
+            }
             _ => bail!("Unknown key '{key}'"),
         }
         Ok(())
@@ -728,14 +1198,15 @@ impl Config {
         };
 
         if names.is_empty() {
-            bail!("No {kind} to delete")
+            bail!("{} {kind}", tr("No items to delete for", "没有可删除的"))
         }
 
-        let select_names = MultiSelect::new(&format!("Select {kind} to delete:"), names)
+        let prompt = format!("{} {kind}:", tr("Select items to delete for", "选择要删除的"));
+        let select_names = MultiSelect::new(&prompt, names)
             .with_validator(|list: &[ListOption<&String>]| {
                 if list.is_empty() {
                     Ok(Validation::Invalid(
-                        "At least one item must be selected".into(),
+                        tr("At least one item must be selected", "至少需要选择一项").into(),
                     ))
                 } else {
                     Ok(Validation::Valid)
@@ -759,7 +1230,10 @@ impl Config {
                 }
             }
         }
-        println!("✓ Successfully deleted {kind}.");
+        println!(
+            "✓ {} {kind}.",
+            tr("Successfully deleted", "已成功删除")
+        );
         Ok(())
     }
 
@@ -950,7 +1424,7 @@ impl Config {
         if self.macro_flag {
             bail!("No role");
         }
-        let ans = Confirm::new("Create a new role?")
+        let ans = Confirm::new(tr("Create a new role?", "是否创建新角色？"))
             .with_default(true)
             .prompt()?;
         if ans {
@@ -1109,9 +1583,10 @@ impl Config {
                     if (*continuous && !output.is_empty())
                         && self.agent.is_some() == input.with_agent()
                     {
-                        let ans = Confirm::new(
+                        let ans = Confirm::new(tr(
                             "Start a session that incorporates the last question and answer?",
-                        )
+                            "是否创建包含上一轮问答的会话？",
+                        ))
                         .with_default(false)
                         .prompt()?;
                         if ans {
@@ -1541,7 +2016,7 @@ impl Config {
         if !agent_config_path.exists() {
             std::fs::write(
                 &agent_config_path,
-                "# see https://github.com/sigoden/aichat/blob/main/config.agent.example.yaml\n",
+                "# see https://github.com/aslinggaung/aichat/blob/main/config.agent.example.yaml\n",
             )
             .with_context(|| format!("Failed to write to '{}'", agent_config_path.display()))?;
         }
@@ -1595,7 +2070,7 @@ impl Config {
         if self.macro_flag {
             bail!("No macro");
         }
-        let ans = Confirm::new("Create a new macro?")
+        let ans = Confirm::new(tr("Create a new macro?", "是否创建新宏？"))
             .with_default(true)
             .prompt()?;
         if ans {
@@ -1790,6 +2265,7 @@ impl Config {
                         "stream",
                         "save",
                         "highlight",
+                        "language",
                     ];
                     values.sort_unstable();
                     values
@@ -1844,6 +2320,7 @@ impl Config {
                     .map(|v| v.id())
                     .collect(),
                 "highlight" => complete_bool(self.highlight),
+                "language" => vec!["en".into(), "zh".into(), "auto".into()],
                 _ => vec![],
             };
             values = candidates.into_iter().map(|v| (v, None)).collect();
@@ -1867,10 +2344,14 @@ impl Config {
     }
 
     pub async fn sync_models(url: &str, abort_signal: AbortSignal) -> Result<()> {
-        let content = abortable_run_with_spinner(fetch(url), "Fetching models.yaml", abort_signal)
-            .await
-            .with_context(|| format!("Failed to fetch '{url}'"))?;
-        println!("✓ Fetched '{url}'");
+        let content = abortable_run_with_spinner(
+            fetch(url),
+            tr("Fetching models.yaml", "正在获取 models.yaml"),
+            abort_signal,
+        )
+        .await
+        .with_context(|| format!("Failed to fetch '{url}'"))?;
+        println!("✓ {} '{url}'", tr("Fetched", "已获取"));
         let list = serde_yaml::from_str::<Vec<ProviderModels>>(&content)
             .with_context(|| "Failed to parse models.yaml")?;
         let models_override = ModelsOverride {
@@ -1884,7 +2365,11 @@ impl Config {
         ensure_parent_exists(&model_override_path)?;
         std::fs::write(&model_override_path, models_override_data)
             .with_context(|| format!("Failed to write to '{}'", model_override_path.display()))?;
-        println!("✓ Updated '{}'", model_override_path.display());
+        println!(
+            "✓ {} '{}'",
+            tr("Updated", "已更新"),
+            model_override_path.display()
+        );
         Ok(())
     }
 
@@ -2378,6 +2863,9 @@ impl Config {
         if let Some(v) = read_env_value::<String>(&get_env_name("sync_models_url")) {
             self.sync_models_url = v;
         }
+        if let Some(v) = read_env_value::<String>(&get_env_name("language")) {
+            self.language = v;
+        }
     }
 
     fn load_functions(&mut self) -> Result<()> {
@@ -2622,14 +3110,21 @@ impl AssertState {
 }
 
 async fn create_config_file(config_path: &Path) -> Result<()> {
-    let ans = Confirm::new("No config file, create a new one?")
-        .with_default(true)
-        .prompt()?;
+    let ans = Confirm::new(tr(
+        "No config file, create a new one?",
+        "未找到配置文件，是否创建新配置文件？",
+    ))
+    .with_default(true)
+    .prompt()?;
     if !ans {
         process::exit(0);
     }
 
-    let client = Select::new("API Provider (required):", list_client_types()).prompt()?;
+    let client = Select::new(
+        tr("API Provider (required):", "选择 API 服务商（必选）："),
+        list_client_types(),
+    )
+    .prompt()?;
 
     let mut config = serde_json::json!({});
     let (model, clients_config) = create_client_config(client).await?;
@@ -2638,7 +3133,7 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
 
     let config_data = serde_yaml::to_string(&config).with_context(|| "Failed to create config")?;
     let config_data = format!(
-        "# see https://github.com/sigoden/aichat/blob/main/config.example.yaml\n\n{config_data}"
+        "# see https://github.com/aslinggaung/aichat/blob/main/config.example.yaml\n\n{config_data}"
     );
 
     ensure_parent_exists(config_path)?;
@@ -2651,7 +3146,11 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
         std::fs::set_permissions(config_path, perms)?;
     }
 
-    println!("✓ Saved the config file to '{}'.\n", config_path.display());
+    println!(
+        "✓ {} '{}'.\n",
+        tr("Saved the config file to", "已保存配置文件到"),
+        config_path.display()
+    );
 
     Ok(())
 }
