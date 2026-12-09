@@ -1,12 +1,12 @@
 [package]
 name = "aichat"
-version = "0.30.0"
+version = "0.31.0"
 edition = "2021"
-authors = ["aslinggaung <aslinggaung@gmail.com>"]
+authors = ["aslingguang <aslingguang@gmail.com>"]
 description = "All-in-one LLM CLI Tool"
 license = "MIT OR Apache-2.0"
-homepage = "https://github.com/aslinggaung/aichat"
-repository = "https://github.com/aslinggaung/aichat"
+homepage = "https://github.com/aslingguang/aichat"
+repository = "https://github.com/aslingguang/aichat"
 categories = ["command-line-utilities"]
 keywords = ["chatgpt", "llm", "cli", "ai", "repl"]
 

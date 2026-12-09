@@ -1,0 +1,335 @@
+# AIChat：全功能大语言模型命令行工具
+
+[![CI](https://github.com/aslingguang/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/aslingguang/aichat/actions/workflows/ci.yaml)
+[![Crates](https://img.shields.io/crates/v/aichat.svg)](https://crates.io/crates/aichat)
+[![Discord](https://img.shields.io/discord/1226737085453701222?label=Discord)](https://discord.gg/mr3ZZUB9hG)
+
+[English](./README.md) | **简体中文**
+
+AIChat 是一款全功能的 LLM 命令行工具，集成了 Shell 助手、CMD 与 REPL 模式、RAG、AI 工具与智能体等能力。
+
+## 安装
+
+### 预编译二进制
+
+从 [GitHub Releases](https://github.com/aslingguang/aichat/releases) 下载 macOS、Linux、Windows 预编译包，解压后将 `aichat` 可执行文件加入 `$PATH`。
+
+### 从源码构建
+
+```sh
+git clone https://github.com/aslingguang/aichat
+cd aichat
+cargo build --release      # 产物：target/release/aichat
+```
+
+## 快速开始
+
+```sh
+aichat --add-provider        # 交互式添加模型供应商及其模型
+aichat --set-default-model   # 交互式选择并保存默认对话模型
+aichat --language zh         # 本次运行切换界面语言（en、zh、auto）
+aichat                       # 启动 Chat-REPL 交互模式
+aichat -e "找出大于 100MB 的文件"   # Shell 助手
+aichat -f src/ Cargo.toml -- "审查这个 crate"
+```
+
+所有选择型参数（`--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro`）在省略取值时都会进入交互式模糊选择器。
+
+## 功能特性
+
+### 多供应商支持
+
+通过统一接口对接 20+ 家主流 LLM 供应商。
+
+- **原生客户端：** `openai`、`openai-compatible`、`gemini`、`claude`、`cohere`、`azure-openai`、`vertexai`、`bedrock`
+- **内置 OpenAI 兼容预设：** `ai21`、`cloudflare`、`deepinfra`、`deepseek`、`ernie`、`github`、`groq`、`hunyuan`、`minimax`、`mistral`、`moonshot`、`openrouter`、`perplexity`、`qianwen`、`xai`、`zhipuai`
+- **RAG 专用预设：** `jina`、`voyageai`（向量与重排模型）
+- **其他任意服务：** 任何 OpenAI 兼容接口（Ollama、LM Studio、vLLM 等）均可使用 `type: openai-compatible` 接入
+
+### 中英文双语界面
+
+命令行帮助、REPL 命令列表、选择器、交互提示与错误信息均已本地化。
+
+| 方式 | 命令 | 作用范围 |
+| --- | --- | --- |
+| 临时切换 | `aichat --language zh` | 仅本次运行 |
+| 持久化 | `aichat --set-language zh` | 写入 `config.yaml` |
+| REPL 内实时切换 | `.set language zh` | 当前 REPL 会话 |
+| 环境变量 | `AICHAT_LANGUAGE=auto` | 跟随系统语言 |
+
+优先级：`--language` > `AICHAT_LANGUAGE` > `config.yaml` 中的 `language` > 英文。支持取值：`en`、`zh`、`auto`（以及 `zh-CN`、`English`、`中文` 等别名）。
+
+### 内置模糊选择器
+
+交互式选择由内置终端选择器完成，无需外部依赖：
+
+- 支持名称模糊匹配、名称/内容搜索模式切换与预览面板
+- 驱动 `--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro` 以及所有 `--add-*` / `--update-*` / `--delete-*` 流程
+- 通过隐藏参数 `--pick <kind> [query]` 暴露给 Shell 补全，因此在支持补全的 Shell 中按 <kbd>Tab</kbd> 即可唤起同一个选择器
+
+### 供应商与模型管理
+
+命令行即可完成全部增删改查，无需手改 YAML。所有配置写入均为原子操作，并且**保留 YAML 注释**。
+
+| 命令 | 说明 |
+| --- | --- |
+| `--add-provider [TYPE]` | 添加供应商及其模型（交互式，可自动拉取模型列表） |
+| `--update-provider [PROVIDER]` | 更新名称、`api_base`、`api_key` 或模型 |
+| `--delete-provider [PROVIDER]` | 删除供应商及其模型 |
+| `--list-providers` | 列出已配置的供应商名称 |
+| `--update-models [PROVIDER]` | 拉取指定供应商的线上模型并智能合并，保留自定义配置 |
+| `--update-all-models` | 对所有已配置供应商执行同样操作 |
+| `--delete-model [MODEL]` | 删除已配置的模型 |
+| `--set-default-model [MODEL]` | 设置并保存默认对话模型 |
+| `--list-models` | 列出所有可用对话模型 |
+| `--sync-models` | 从远端 `models.yaml` 同步内置服务商模型元数据 |
+
+### CMD 模式
+
+在命令行中直接完成各类任务。
+
+![aichat-cmd](https://github.com/user-attachments/assets/6c58c549-1564-43cf-b772-e1c9fe91d19c)
+
+### REPL 模式
+
+交互式 Chat-REPL：支持 Tab 自动补全（命令、模型、角色、会话与本地文件路径）、多行输入、历史搜索、可配置键位（emacs/vi）、外部编辑器（<kbd>Ctrl+O</kbd>）与自定义提示符。
+
+![aichat-repl](https://github.com/user-attachments/assets/218fab08-cdae-4c3b-bcf8-39b6651f1362)
+
+| 命令 | 说明 |
+| --- | --- |
+| `.help` / `.info` | 显示帮助 / 显示系统与配置信息 |
+| `.edit config` | 用外部编辑器修改配置文件 |
+| `.model <name>` | 切换当前 LLM 模型 |
+| `.prompt <text>` / `.role <name>` | 设置临时角色 / 创建或切换角色 |
+| `.info role` `.edit role` `.save role` `.exit role` | 查看、编辑、保存、退出当前角色 |
+| `.session [name]` | 开启或切换会话 |
+| `.empty session` `.compress session` `.clear` | 清空、压缩、清空整个会话 |
+| `.info session` `.edit session` `.save session` `.exit session` | 查看、编辑、保存、退出当前会话 |
+| `.undo` | 撤销上一轮对话，并将问题填回编辑框 |
+| `.rewind` | 回退到更早的某一轮对话（带预览的交互选择器） |
+| `.continue` `.retry` | 继续生成 / 重新生成上一条回复 |
+| `.agent <name> [session] [key=value]...` | 启用智能体，可传入变量 |
+| `.starter` `.edit agent-config` `.info agent` `.exit agent` | 智能体开场白、配置、信息与退出 |
+| `.rag [name]` `.edit rag-docs` `.rebuild rag` `.sources rag` `.info rag` `.exit rag` | 管理 RAG 知识库 |
+| `.macro <name> [text]` | 创建或执行宏 |
+| `.file <file\|dir\|url\|cmd\|loader:resource\|%%>... [-- text]` | 附加输入内容并直接提问 |
+| `.copy` | 复制上一条回复到剪贴板 |
+| `.set <key> <value>` | 修改运行时设置（`temperature`、`top_p`、`use_tools`、`max_output_tokens`、`save_session`、`compress_threshold`、`rag_reranker_model`、`rag_top_k`、`dry_run`、`function_calling`、`stream`、`save`、`highlight`、`language`） |
+| `.delete <role\|session\|rag\|macro\|agent-data>` | 删除已保存的数据 |
+| `.exit` | 退出 REPL |
+
+输入 `:::` 开始多行编辑，再次输入 `:::` 结束。
+
+### Shell 助手
+
+用自然语言描述任务，AIChat 会结合当前操作系统与 Shell 环境生成精准命令；生成结果可**执行、修改、解释、复制或放弃**。
+
+![aichat-execute](https://github.com/user-attachments/assets/0c77e901-0da2-4151-aefc-a2af96bbb004)
+
+```sh
+aichat -e "列出仓库中最大的 10 个文件"
+```
+
+引入 Shell 集成脚本即可将 <kbd>Alt+E</kbd> 绑定到助手（支持 bash、zsh、fish、PowerShell、Nushell）：
+
+```sh
+# bash
+echo 'source /path/to/aichat/scripts/shell-integration/integration.bash' >> ~/.bashrc
+# PowerShell
+# 将 scripts/shell-integration/integration.ps1 加入 $PROFILE
+```
+
+### 多种输入形式
+
+支持标准输入、本地文件与目录、远程 URL 等多种输入形式。
+
+| 输入 | CMD | REPL |
+| --- | --- | --- |
+| 命令行文本 | `aichat hello` | |
+| 标准输入 | `cat data.txt \| aichat` | |
+| 上一条回复 | | `.file %%` |
+| 本地文件 | `aichat -f image.png -f data.txt` | `.file image.png data.txt` |
+| 本地目录 | `aichat -f dir/` | `.file dir/` |
+| 远程 URL | `aichat -f https://example.com` | `.file https://example.com` |
+| 外部命令 | ```aichat -f '`git diff`'``` | ```.file `git diff` ``` |
+| 文档加载器 | `aichat -f jina:https://example.com` | `.file jina:https://example.com` |
+| 组合输入 | `aichat -f dir/ -f data.txt explain` | `.file dir/ data.txt -- explain` |
+
+在 REPL 中，`.file` 支持本地路径 Tab 补全（相对路径、带空格路径与目录均可）。
+
+### 角色（Role）
+
+通过角色定制 LLM 行为，提升交互效率与生产力。
+
+![aichat-role](https://github.com/user-attachments/assets/023df6d2-409c-40bd-ac93-4174fd72f030)
+
+> 角色由提示词与模型配置组成。
+
+命令行管理：`--role [ROLE]`、`--add-role <ROLE> <TEXT>`、`--update-role [ROLE]`、`--delete-role [ROLE]`、`--list-roles`。
+
+### 会话（Session）
+
+通过会话保持上下文，让多轮对话具备连续性。
+
+![aichat-session](https://github.com/user-attachments/assets/56583566-0f43-435f-95b3-730ae55df031)
+
+> 左侧使用会话，右侧未使用会话。
+
+- **命令行：** `--session/-s [SESSION]`、`--temp-session`（别名 `--ts`）、`--empty-session`、`--save-session`、`--update-session`、`--delete-session`、`--list-sessions`
+- **自动命名：** 新会话可根据首轮对话自动生成名称
+- **自动压缩：** Token 数达到 `compress_threshold` 时后台生成摘要（也可手动执行 `.compress session`）
+- **对话回退：** `.undo` 撤销上一轮，`.rewind` 通过带预览的选择器回退到任意一轮
+
+### 宏（Macro）
+
+将一系列 REPL 命令组合成自定义宏，简化重复任务。
+
+![aichat-macro](https://github.com/user-attachments/assets/23c2a08f-5bd7-4bf3-817c-c484aa74a651)
+
+命令行：`--macro [MACRO]`、`--delete-macro`、`--list-macros`。
+
+### RAG 知识库
+
+将外部文档接入对话，获得更准确、更贴合上下文的回答。
+
+![aichat-rag](https://github.com/user-attachments/assets/359f0cb8-ee37-432f-a89f-96a2ebab01f6)
+
+检索采用**混合检索**：HNSW 向量检索与 BM25 关键词检索并行执行，结果通过倒数排名融合（RRF）合并；若配置了 `rag_reranker_model`，则改由重排模型重新打分。
+
+命令行：`--rag [RAG]`、`--rebuild-rag`、`--delete-rag`、`--list-rags`。REPL：`.rag`、`.edit rag-docs`、`.rebuild rag`、`.sources rag`（查看上次回答引用的来源）。
+
+### 函数调用（Function Calling）
+
+函数调用让 LLM 连接外部工具与数据源，突破模型自身能力边界，处理更广泛的任务。
+
+我们专门创建了仓库 [https://github.com/aslingguang/llm-functions](https://github.com/aslingguang/llm-functions)，帮助你充分发挥该能力。
+
+#### AI 工具
+
+接入外部工具，在工作流中自动执行任务、获取信息、完成操作。工具调用具备去重与死循环保护，结果会自动回填到对话中继续推理。
+
+![aichat-tool](https://github.com/user-attachments/assets/7459a111-7258-4ef0-a2dd-624d0f1b4f92)
+
+#### AI 智能体（命令行版 OpenAI GPTs）
+
+AI Agent = 指令（Prompt）+ 工具（Function Callings）+ 文档（RAG）。
+
+![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
+
+命令行：`--agent/-a [AGENT]`、`--agent-variable <NAME> <VALUE>`、`--delete-agent-data`、`--list-agents`。
+
+### 本地服务能力
+
+AIChat 内置轻量 HTTP 服务，便于部署与集成。
+
+```
+$ aichat --serve
+Chat Completions API: http://127.0.0.1:8000/v1/chat/completions
+Embeddings API:       http://127.0.0.1:8000/v1/embeddings
+Rerank API:           http://127.0.0.1:8000/v1/rerank
+LLM Playground:       http://127.0.0.1:8000/playground
+LLM Arena:            http://127.0.0.1:8000/arena?num=2
+```
+
+`--serve [ADDRESS]` 支持端口（`--serve 9000`）、IP（`--serve 0.0.0.0`）或完整地址（`--serve 0.0.0.0:9000`）；默认取 `config.yaml` 中的 `serve_addr`。
+
+其他端点：
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /v1/models` | 列出所有可用模型（含 `default` 别名） |
+| `GET /v1/roles` | 列出角色 |
+| `GET /v1/rags` | 列出 RAG 知识库 |
+| `POST /v1/rags/search` | 检索 RAG（`{"name": "...", "input": "..."}`） |
+
+#### 代理 LLM API
+
+使用 curl 测试：
+
+```sh
+curl -X POST -H "Content-Type: application/json" -d '{
+  "model":"claude:claude-3-5-sonnet-20240620",
+  "messages":[{"role":"user","content":"hello"}], 
+  "stream":true
+}' http://127.0.0.1:8000/v1/chat/completions
+```
+
+#### LLM Playground
+
+在浏览器中直接与已配置的 LLM 交互的 Web 应用。
+
+![aichat-llm-playground](https://github.com/user-attachments/assets/aab1e124-1274-4452-b703-ef15cda55439)
+
+#### LLM Arena
+
+并排对比不同 LLM 效果的 Web 平台。
+
+![aichat-llm-arena](https://github.com/user-attachments/assets/edabba53-a1ef-4817-9153-38542ffbfec6)
+
+## 自定义主题
+
+AIChat 支持深色与浅色主题，用于高亮回复文本与代码块。
+
+![aichat-themes](https://github.com/aslingguang/aichat/assets/4012553/29fa8b79-031e-405d-9caa-70d24fa0acf8)
+
+在 `config.yaml` 中设置 `theme: light` 或 `theme: dark`（也可用 `AICHAT_THEME`）。未设置时会自动检测终端配色方案。将自定义的 `light.tmTheme` / `dark.tmTheme` 放入配置目录即可覆盖内置主题。
+
+## Shell 自动补全
+
+```sh
+aichat --completions bash   # 还支持：zsh、pwsh
+```
+
+补全脚本位于 `scripts/completions/`（bash、zsh、fish、Nushell、PowerShell）。在 PowerShell 与 zsh 中，对选择型参数按 <kbd>Tab</kbd> 会唤起 AIChat 的交互式选择器并填入所选值。
+
+## 命令行参数速查
+
+| 分组 | 参数 |
+| --- | --- |
+| 模型 | `-m/--model`、`--set-default-model`、`--update-models`、`--update-all-models`、`--delete-model`、`--sync-models`、`--list-models` |
+| 供应商 | `--add-provider`、`--update-provider`、`--delete-provider`、`--list-providers` |
+| 会话 | `-s/--session`、`--temp-session`（`--ts`）、`--empty-session`、`--save-session`、`--update-session`、`--delete-session`、`--list-sessions` |
+| 角色 | `-r/--role`、`--add-role <ROLE> <TEXT>`、`--update-role`、`--delete-role`、`--list-roles` |
+| 智能体 | `-a/--agent`、`--agent-variable <NAME> <VALUE>`、`--delete-agent-data`、`--list-agents` |
+| RAG | `--rag`、`--rebuild-rag`、`--delete-rag`、`--list-rags` |
+| 宏 | `--macro`、`--delete-macro`、`--list-macros` |
+| 通用 | `--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
+
+执行 `aichat --help`（或 `aichat --language zh --help`）查看分组后的本地化帮助。
+
+## 配置
+
+- **配置文件：** `~/.config/aichat/config.yaml`（可用 `AICHAT_CONFIG_FILE` / `AICHAT_CONFIG_DIR` 覆盖）；示例见 [`config.example.yaml`](./config.example.yaml) 与 [`config.agent.example.yaml`](./config.agent.example.yaml)。
+- **环境变量：** 每个配置项都有对应的 `AICHAT_<KEY>` 环境变量（如 `AICHAT_MODEL`、`AICHAT_LANGUAGE`、`AICHAT_THEME`、`AICHAT_SERVE_ADDR`）。
+- **其他目录：** 角色、会话、RAG、宏、智能体与函数各自存放在配置目录下的独立子目录中。
+- **模型元数据：** `--sync-models` 可从 `sync_models_url` 刷新内置模型信息。
+
+## 开发
+
+```sh
+cargo test --all                          # 单元测试
+cargo clippy --all --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+## 文档
+
+- [Chat-REPL 指南](https://github.com/aslingguang/aichat/wiki/Chat-REPL-Guide)
+- [命令行指南](https://github.com/aslingguang/aichat/wiki/Command-Line-Guide)
+- [角色指南](https://github.com/aslingguang/aichat/wiki/Role-Guide)
+- [宏指南](https://github.com/aslingguang/aichat/wiki/Macro-Guide)
+- [RAG 指南](https://github.com/aslingguang/aichat/wiki/RAG-Guide)
+- [环境变量](https://github.com/aslingguang/aichat/wiki/Environment-Variables)
+- [配置指南](https://github.com/aslingguang/aichat/wiki/Configuration-Guide)
+- [自定义主题](https://github.com/aslingguang/aichat/wiki/Custom-Theme)
+- [自定义 REPL 提示符](https://github.com/aslingguang/aichat/wiki/Custom-REPL-Prompt)
+- [FAQ](https://github.com/aslingguang/aichat/wiki/FAQ)
+
+## 许可证
+
+Copyright (c) 2023-2025 aichat-developers.
+
+AIChat 基于 MIT 许可证或 Apache License 2.0 双许可发布，可任选其一。
+
+详见 LICENSE-APACHE 与 LICENSE-MIT 文件。

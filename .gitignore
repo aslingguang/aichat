@@ -2,3 +2,8 @@
 /tmp
 /.env
 *.log
+.workbuddy/
+.vscode/
+.codex/
+.agent/
+.claude/
