@@ -177,14 +177,13 @@ pub fn set_top_level_map_entry(
         };
 
         if !val_trimmed.is_empty() {
-            let mut merged: IndexMap<String, String> = if val_trimmed == "null"
-                || val_trimmed == "~"
-                || val_trimmed == "{}"
-            {
-                IndexMap::new()
-            } else {
-                serde_yaml::from_str::<IndexMap<String, String>>(&val_trimmed).unwrap_or_default()
-            };
+            let mut merged: IndexMap<String, String> =
+                if val_trimmed == "null" || val_trimmed == "~" || val_trimmed == "{}" {
+                    IndexMap::new()
+                } else {
+                    serde_yaml::from_str::<IndexMap<String, String>>(&val_trimmed)
+                        .unwrap_or_default()
+                };
             merged.insert(entry_key.to_string(), entry_val.to_string());
             let mut replacement = vec![format!("{map_key}:{inline_comment}")];
             for (k, v) in merged {
@@ -267,8 +266,9 @@ pub fn set_top_level_map_entry(
         has_trailing_newline
     };
     let updated = join_lines_preserving_style(&lines, line_ending, has_nl);
-    serde_yaml::from_str::<Config>(&updated)
-        .with_context(|| format!("Generated invalid YAML after updating '{map_key}.{entry_key}'"))?;
+    serde_yaml::from_str::<Config>(&updated).with_context(|| {
+        format!("Generated invalid YAML after updating '{map_key}.{entry_key}'")
+    })?;
     Ok(updated)
 }
 
@@ -346,7 +346,8 @@ pub fn remove_top_level_map_entry(
             j += 1;
         }
 
-        let Some((_, start_idx, end_idx)) = entries.iter().find(|(k, _, _)| k == entry_key).cloned()
+        let Some((_, start_idx, end_idx)) =
+            entries.iter().find(|(k, _, _)| k == entry_key).cloned()
         else {
             return Ok((content.to_string(), false));
         };
@@ -358,8 +359,9 @@ pub fn remove_top_level_map_entry(
     }
 
     let updated = join_lines_preserving_style(&lines, line_ending, has_trailing_newline);
-    serde_yaml::from_str::<Config>(&updated)
-        .with_context(|| format!("Generated invalid YAML after removing '{map_key}.{entry_key}'"))?;
+    serde_yaml::from_str::<Config>(&updated).with_context(|| {
+        format!("Generated invalid YAML after removing '{map_key}.{entry_key}'")
+    })?;
     Ok((updated, true))
 }
 
@@ -376,10 +378,7 @@ fn find_top_level_insert_idx(lines: &[String]) -> usize {
             break;
         }
     }
-    if header_end > 0
-        && header_end < lines.len()
-        && lines[header_end].trim().is_empty()
-    {
+    if header_end > 0 && header_end < lines.len() && lines[header_end].trim().is_empty() {
         header_end += 1;
     }
 
@@ -457,8 +456,15 @@ where
 {
     let (mut lines, line_ending, has_trailing_newline) = split_lines_preserving_style(content);
 
-    let clients_line = find_top_level_key(&lines, "clients")
-        .ok_or_else(|| anyhow!("{}", tr("No 'clients' section found in config.yaml", "config.yaml 中未找到 'clients' 配置段")))?;
+    let clients_line = find_top_level_key(&lines, "clients").ok_or_else(|| {
+        anyhow!(
+            "{}",
+            tr(
+                "No 'clients' section found in config.yaml",
+                "config.yaml 中未找到 'clients' 配置段"
+            )
+        )
+    })?;
 
     let clients_block_end = find_top_level_block_end(&lines, clients_line + 1);
     let item_ranges = parse_sequence_item_ranges(&lines, clients_line + 1, clients_block_end)?;
@@ -483,7 +489,8 @@ where
         let (_, rest) = parse_mapping_key(lines[models_line].trim_start())
             .ok_or_else(|| anyhow!("Invalid 'models:' line at line {}", models_line + 1))?;
         let (val_part, inline_comment) = split_inline_comment(rest);
-        let models_end = find_models_section_end(&lines, models_line, val_part, item_end, key_indent);
+        let models_end =
+            find_models_section_end(&lines, models_line, val_part, item_end, key_indent);
 
         let existing_parsed = parse_models_section(&lines[models_line..models_end], key_indent)?;
         let existing_map: HashMap<String, ModelData> = existing_parsed
@@ -544,9 +551,7 @@ where
 
     let updated = join_lines_preserving_style(&lines, line_ending, has_trailing_newline);
     serde_yaml::from_str::<Config>(&updated).with_context(|| {
-        format!(
-            "Generated invalid config YAML while updating models for '{expected_client_name}'"
-        )
+        format!("Generated invalid config YAML while updating models for '{expected_client_name}'")
     })?;
 
     Ok((updated, stats))
@@ -643,8 +648,9 @@ pub fn delete_client_config(
     }
 
     let updated = join_lines_preserving_style(&lines, line_ending, has_trailing_newline);
-    serde_yaml::from_str::<Config>(&updated)
-        .with_context(|| format!("Generated invalid config YAML while deleting '{expected_client_name}'"))?;
+    serde_yaml::from_str::<Config>(&updated).with_context(|| {
+        format!("Generated invalid config YAML while deleting '{expected_client_name}'")
+    })?;
     Ok(updated)
 }
 
@@ -720,8 +726,7 @@ pub fn update_client_named_fields(
                         let indent_str = " ".repeat(key_indent);
                         if let Some((k, rest)) = parse_mapping_key(lines[line_idx].trim_start()) {
                             let (_, comment_part) = split_inline_comment(rest);
-                            lines[line_idx] =
-                                format!("{indent_str}{k}: {formatted}{comment_part}");
+                            lines[line_idx] = format!("{indent_str}{k}: {formatted}{comment_part}");
                         }
                     }
                 } else {
@@ -729,11 +734,7 @@ pub fn update_client_named_fields(
                         find_key_at_indent(&lines, item_start, item_end, key_indent, "models")?
                             .or_else(|| {
                                 find_key_at_indent(
-                                    &lines,
-                                    item_start,
-                                    item_end,
-                                    key_indent,
-                                    "extra",
+                                    &lines, item_start, item_end, key_indent, "extra",
                                 )
                                 .ok()
                                 .flatten()
@@ -1094,9 +1095,7 @@ fn is_blank_or_comment(line: &str) -> bool {
 }
 
 fn is_sequence_dash(trimmed_start: &str) -> bool {
-    trimmed_start == "-"
-        || trimmed_start.starts_with("- ")
-        || trimmed_start.starts_with("-\t")
+    trimmed_start == "-" || trimmed_start.starts_with("- ") || trimmed_start.starts_with("-\t")
 }
 
 fn split_inline_comment(rest: &str) -> (&str, &str) {
@@ -1132,11 +1131,9 @@ fn split_inline_comment(rest: &str) -> (&str, &str) {
         match b {
             b'\'' => in_single = true,
             b'"' => in_double = true,
-            b'#' => {
-                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
-                    let val_end = rest[..i].trim_end().len();
-                    return (&rest[..val_end], &rest[val_end..]);
-                }
+            b'#' if (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                let val_end = rest[..i].trim_end().len();
+                return (&rest[..val_end], &rest[val_end..]);
             }
             _ => {}
         }
@@ -1385,9 +1382,7 @@ fn find_key_at_indent(
     let first_after_dash = lines[item_start][item_indent + 1..].trim_start();
     if let Some((key, _)) = parse_mapping_key(first_after_dash) {
         if key == target_key {
-            bail!(
-                "Unsupported YAML layout: '{target_key}:' appears directly on sequence '-' line"
-            );
+            bail!("Unsupported YAML layout: '{target_key}:' appears directly on sequence '-' line");
         }
     }
 
@@ -1480,12 +1475,14 @@ fn parse_models_section(section_lines: &[String], key_indent: usize) -> Result<V
     Ok(parsed.models.unwrap_or_default())
 }
 
+type ExistingModelBlocks = (Vec<String>, Vec<(String, Vec<String>)>, Option<usize>);
+
 fn extract_existing_model_blocks(
     lines: &[String],
     body_start: usize,
     body_end: usize,
     key_indent: usize,
-) -> Result<(Vec<String>, Vec<(String, Vec<String>)>, Option<usize>)> {
+) -> Result<ExistingModelBlocks> {
     let mut first_item_indent: Option<usize> = None;
     let mut item_starts = Vec::new();
     let mut i = body_start;
@@ -1638,22 +1635,34 @@ fn is_safe_plain_yaml_scalar(value: &str) -> bool {
     if let Some(first) = value.chars().next() {
         if matches!(
             first,
-            '-' | '?' | ':' | ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>'
-                | '\'' | '"' | '%' | '@' | '`'
+            '-' | '?'
+                | ':'
+                | ','
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '#'
+                | '&'
+                | '*'
+                | '!'
+                | '|'
+                | '>'
+                | '\''
+                | '"'
+                | '%'
+                | '@'
+                | '`'
         ) {
             return false;
         }
     }
-    if value.contains(": ")
+    !(value.contains(": ")
         || value.ends_with(':')
         || value.contains(" #")
         || value.contains('\n')
         || value.contains('\r')
-        || value.contains('\t')
-    {
-        return false;
-    }
-    true
+        || value.contains('\t'))
 }
 
 #[cfg(test)]
@@ -1981,7 +1990,9 @@ clients:
             Some(Some(30)),
         )
         .unwrap();
-        assert!(out.contains("extra:\n      proxy: socks5://127.0.0.1:1080\n      connect_timeout: 30"));
+        assert!(
+            out.contains("extra:\n      proxy: socks5://127.0.0.1:1080\n      connect_timeout: 30")
+        );
 
         let mut model = ModelData::new("qwen3");
         model.max_input_tokens = Some(131072);
@@ -1994,7 +2005,8 @@ clients:
         assert!(out.contains("supports_function_calling: true"));
         assert!(out.contains("- name: embed-v1"));
 
-        let out = update_client_extra(&out, 0, "lmstudio", Some(FieldEdit::Clear), Some(None)).unwrap();
+        let out =
+            update_client_extra(&out, 0, "lmstudio", Some(FieldEdit::Clear), Some(None)).unwrap();
         assert!(!out.contains("extra:"));
 
         let parsed: Config = serde_yaml::from_str(&out).unwrap();

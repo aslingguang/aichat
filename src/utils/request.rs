@@ -180,7 +180,9 @@ pub fn build_http_client(
     if let Some(user_agent) = user_agent {
         builder = builder.user_agent(user_agent);
     }
-    builder.build().with_context(|| "Failed to build HTTP client")
+    builder
+        .build()
+        .with_context(|| "Failed to build HTTP client")
 }
 
 pub async fn fetch_models(api_base: &str, api_key: Option<&str>) -> Result<Vec<String>> {

@@ -154,7 +154,7 @@ fn is_non_path_resource(token: &str) -> bool {
 }
 
 fn looks_like_path(token: &str) -> bool {
-    let tok = token.trim_start_matches(|c| c == '"' || c == '\'');
+    let tok = token.trim_start_matches(['"', '\'']);
     if tok.starts_with("./")
         || tok.starts_with("../")
         || tok.starts_with(".\\")
@@ -223,7 +223,14 @@ fn complete_path(raw_token: &str, span: Span) -> Vec<Suggestion> {
             )
         };
 
-    complete_path_in_dir(&dir_to_read, &display_prefix, filter, sep_char, quote_char, span)
+    complete_path_in_dir(
+        &dir_to_read,
+        &display_prefix,
+        filter,
+        sep_char,
+        quote_char,
+        span,
+    )
 }
 
 fn complete_path_in_dir(
@@ -366,7 +373,9 @@ mod tests {
         let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
         let res = complete_path(&prefix, Span::new(0, prefix.len()));
         let vals: Vec<_> = res.iter().map(|s| s.value.as_str()).collect();
-        assert!(vals.iter().any(|v| v.ends_with("subdir\\") || v.ends_with("subdir/")));
+        assert!(vals
+            .iter()
+            .any(|v| v.ends_with("subdir\\") || v.ends_with("subdir/")));
         assert!(vals.iter().any(|v| v.ends_with("notes.txt")));
         assert!(!vals.iter().any(|v| v.contains(".hidden")));
 
@@ -379,9 +388,7 @@ mod tests {
 
     #[test]
     fn test_repl_commands_tab_completion_includes_clear_undo_rewind_retry() {
-        let cfg = std::sync::Arc::new(parking_lot::RwLock::new(
-            crate::config::Config::default(),
-        ));
+        let cfg = std::sync::Arc::new(parking_lot::RwLock::new(crate::config::Config::default()));
         let mut completer = ReplCompleter::new(&cfg);
 
         for (input, expected) in [

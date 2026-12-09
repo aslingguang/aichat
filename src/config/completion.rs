@@ -5,12 +5,8 @@ use crate::client::{list_client_names, list_client_types, list_models, ModelType
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionOutcome {
-    Picker {
-        kind: String,
-    },
-    List {
-        items: Vec<(String, String)>,
-    },
+    Picker { kind: String },
+    List { items: Vec<(String, String)> },
     Files,
     None,
 }
@@ -79,13 +75,39 @@ fn is_standalone_flag(tok: &str) -> bool {
 
 fn flag_max_args(flag: &str) -> Option<usize> {
     match flag {
-        "-m" | "--model" | "--set-default-model" | "--update-model" | "--delete-model"
-        | "--update-models" | "--add-provider" | "--update-provider" | "--delete-provider"
-        | "-s" | "--session" | "--update-session" | "--delete-session" | "-r" | "--role"
-        | "--update-role" | "--delete-role" | "-a" | "--agent" | "--update-agent-config"
-        | "--delete-agent-data" | "--rag" | "--delete-rag" | "--macro" | "--add-macro"
-        | "--update-macro" | "--delete-macro" | "--guide" | "--language" | "--set-language"
-        | "--completions" | "--prompt" | "--serve" => Some(1),
+        "-m"
+        | "--model"
+        | "--set-default-model"
+        | "--update-model"
+        | "--delete-model"
+        | "--update-models"
+        | "--add-provider"
+        | "--update-provider"
+        | "--delete-provider"
+        | "-s"
+        | "--session"
+        | "--update-session"
+        | "--delete-session"
+        | "-r"
+        | "--role"
+        | "--update-role"
+        | "--delete-role"
+        | "-a"
+        | "--agent"
+        | "--update-agent-config"
+        | "--delete-agent-data"
+        | "--rag"
+        | "--delete-rag"
+        | "--macro"
+        | "--add-macro"
+        | "--update-macro"
+        | "--delete-macro"
+        | "--guide"
+        | "--language"
+        | "--set-language"
+        | "--completions"
+        | "--prompt"
+        | "--serve" => Some(1),
         "-f" | "--file" => Some(usize::MAX),
         "--add-role" | "--agent-variable" => Some(2),
         "--config" => Some(4),
@@ -115,7 +137,7 @@ fn active_flag_context<'a>(prev_words: &'a [String]) -> Option<(&'a str, &'a [St
                 active_flag = None;
                 max_args = 0;
             }
-        } else if let Some(_) = active_flag {
+        } else if active_flag.is_some() {
             let count = i - sub_start + 1;
             if count >= max_args {
                 active_flag = None;
@@ -286,7 +308,11 @@ pub fn resolve_cli_completion(
                     items: vec![
                         (
                             "quickstart".into(),
-                            tr("First-time setup & shell completions", "首次上手与 Shell 补全").into(),
+                            tr(
+                                "First-time setup & shell completions",
+                                "首次上手与 Shell 补全",
+                            )
+                            .into(),
                         ),
                         (
                             "providers".into(),
@@ -302,7 +328,11 @@ pub fn resolve_cli_completion(
                         ),
                         (
                             "workflows".into(),
-                            tr("Roles, sessions, RAG, macros & agents", "角色、会话、RAG、宏与智能体").into(),
+                            tr(
+                                "Roles, sessions, RAG, macros & agents",
+                                "角色、会话、RAG、宏与智能体",
+                            )
+                            .into(),
                         ),
                         (
                             "all".into(),
@@ -313,7 +343,9 @@ pub fn resolve_cli_completion(
             }
         }
         "-f" | "--file" | "--prompt" => CompletionOutcome::Files,
-        "--config" => resolve_config_sub_completion(config, sub_args, cur_word, allow_picker, force_picker),
+        "--config" => {
+            resolve_config_sub_completion(config, sub_args, cur_word, allow_picker, force_picker)
+        }
         _ => CompletionOutcome::None,
     }
 }
@@ -336,15 +368,27 @@ fn resolve_config_sub_completion(
             items: vec![
                 (
                     "help".into(),
-                    tr("Show --config usage, effects & recommendations", "查看配置用法、效果说明与推荐设置").into(),
+                    tr(
+                        "Show --config usage, effects & recommendations",
+                        "查看配置用法、效果说明与推荐设置",
+                    )
+                    .into(),
                 ),
                 (
                     "preset".into(),
-                    tr("Apply a built-in or custom preset", "应用内置或自定义推荐配置方案").into(),
+                    tr(
+                        "Apply a built-in or custom preset",
+                        "应用内置或自定义推荐配置方案",
+                    )
+                    .into(),
                 ),
                 (
                     "save-preset".into(),
-                    tr("Save current settings as a reusable preset", "将当前配置保存为可复用预设").into(),
+                    tr(
+                        "Save current settings as a reusable preset",
+                        "将当前配置保存为可复用预设",
+                    )
+                    .into(),
                 ),
                 (
                     "delete-preset".into(),
@@ -428,10 +472,7 @@ fn resolve_config_sub_completion(
                     kind: "config-custom-preset".into(),
                 };
             }
-            let items = custom
-                .into_iter()
-                .map(|p| (p.id, p.summary))
-                .collect();
+            let items = custom.into_iter().map(|p| (p.id, p.summary)).collect();
             CompletionOutcome::List { items }
         }
         ("save-preset", 1) => {
@@ -543,7 +584,10 @@ fn resolve_config_sub_completion(
     }
 }
 
-pub fn build_extra_picker_items(config: &Config, kind: &str) -> Option<(String, Vec<PickerItem>, bool, bool)> {
+pub fn build_extra_picker_items(
+    config: &Config,
+    kind: &str,
+) -> Option<(String, Vec<PickerItem>, bool, bool)> {
     match kind {
         "config-help" => {
             let mut items = vec![PickerItem {
@@ -595,7 +639,12 @@ pub fn build_extra_picker_items(config: &Config, kind: &str) -> Option<(String, 
                 items.push(PickerItem {
                     value: spec.key.into(),
                     label: spec.key.into(),
-                    search_secondary: format!("{} {} {}", spec.group.label(), spec.desc_en, spec.desc_zh),
+                    search_secondary: format!(
+                        "{} {} {}",
+                        spec.group.label(),
+                        spec.desc_en,
+                        spec.desc_zh
+                    ),
                     detail: format!("[{current}]"),
                     preview: format!(
                         "{}: {}\n{}: {}\n{}: {}{}",
@@ -610,7 +659,11 @@ pub fn build_extra_picker_items(config: &Config, kind: &str) -> Option<(String, 
                 });
             }
             Some((
-                tr("Select Config Group or Key for Help", "选择要查看说明的配置分组或配置项").into(),
+                tr(
+                    "Select Config Group or Key for Help",
+                    "选择要查看说明的配置分组或配置项",
+                )
+                .into(),
                 items,
                 false,
                 true,
@@ -679,14 +732,44 @@ pub fn build_extra_picker_items(config: &Config, kind: &str) -> Option<(String, 
         }
         "config-action" => {
             let mut items = vec![
-                ("help", tr("Show --config usage, effects & recommendations", "查看配置用法、效果说明与推荐设置")),
-                ("preset", tr("Apply a built-in or custom preset", "应用内置或自定义推荐配置方案")),
-                ("save-preset", tr("Save current settings as a reusable preset", "将当前配置保存为可复用预设")),
-                ("delete-preset", tr("Delete custom preset(s)", "删除自定义预设方案")),
-                ("list", tr("List all settings by group", "按分组列出当前配置值")),
+                (
+                    "help",
+                    tr(
+                        "Show --config usage, effects & recommendations",
+                        "查看配置用法、效果说明与推荐设置",
+                    ),
+                ),
+                (
+                    "preset",
+                    tr(
+                        "Apply a built-in or custom preset",
+                        "应用内置或自定义推荐配置方案",
+                    ),
+                ),
+                (
+                    "save-preset",
+                    tr(
+                        "Save current settings as a reusable preset",
+                        "将当前配置保存为可复用预设",
+                    ),
+                ),
+                (
+                    "delete-preset",
+                    tr("Delete custom preset(s)", "删除自定义预设方案"),
+                ),
+                (
+                    "list",
+                    tr("List all settings by group", "按分组列出当前配置值"),
+                ),
                 ("get", tr("Read a single config key", "查看单个配置项的值")),
-                ("set", tr("Set and save a config key", "修改并持久化写入配置项")),
-                ("unset", tr("Reset a config key to default", "将配置项恢复默认值")),
+                (
+                    "set",
+                    tr("Set and save a config key", "修改并持久化写入配置项"),
+                ),
+                (
+                    "unset",
+                    tr("Reset a config key to default", "将配置项恢复默认值"),
+                ),
             ]
             .into_iter()
             .map(|(v, d)| PickerItem {
@@ -727,11 +810,32 @@ pub fn build_extra_picker_items(config: &Config, kind: &str) -> Option<(String, 
         }
         "guide-topic" => {
             let items = [
-                ("quickstart", tr("First-time setup & shell completions", "首次上手与 Shell 补全")),
-                ("providers", tr("Provider & model management", "供应商与模型管理")),
-                ("config", tr("Configuration usage & presets", "配置中心与推荐预设")),
-                ("repl", tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令")),
-                ("workflows", tr("Roles, sessions, RAG, macros & agents", "角色、会话、RAG、宏与智能体")),
+                (
+                    "quickstart",
+                    tr(
+                        "First-time setup & shell completions",
+                        "首次上手与 Shell 补全",
+                    ),
+                ),
+                (
+                    "providers",
+                    tr("Provider & model management", "供应商与模型管理"),
+                ),
+                (
+                    "config",
+                    tr("Configuration usage & presets", "配置中心与推荐预设"),
+                ),
+                (
+                    "repl",
+                    tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令"),
+                ),
+                (
+                    "workflows",
+                    tr(
+                        "Roles, sessions, RAG, macros & agents",
+                        "角色、会话、RAG、宏与智能体",
+                    ),
+                ),
                 ("all", tr("Complete built-in handbook", "完整内置指南")),
             ]
             .into_iter()

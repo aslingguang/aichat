@@ -525,8 +525,8 @@ pub async fn run_repl_command(
                     None => vec![],
                 };
                 Config::config_command(config, &cmd_args)?;
-                let changed_editor = config.read().keybindings != prev_kb
-                    || config.read().editor != prev_editor;
+                let changed_editor =
+                    config.read().keybindings != prev_kb || config.read().editor != prev_editor;
                 if changed_editor {
                     if !config.read().macro_flag {
                         println!();
@@ -862,7 +862,10 @@ pub async fn run_repl_command(
                     let (question, removed) = config.write().rewind_session(msg_idx)?;
                     println!(
                         "✓ {} ({removed} {}).",
-                        tr("Rewound session; prompt restored to input box", "已回退会话，问题已填入编辑框"),
+                        tr(
+                            "Rewound session; prompt restored to input box",
+                            "已回退会话，问题已填入编辑框"
+                        ),
                         tr("turn(s) removed", "轮对话已移除")
                     );
                     if !config.read().macro_flag {

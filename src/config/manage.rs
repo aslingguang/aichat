@@ -30,11 +30,7 @@ enum OwnedFieldEdit {
 fn prompt_field_edit(label: &str, current: &str, is_secret: bool) -> Result<OwnedFieldEdit> {
     if is_secret {
         let hint = if current.is_empty() {
-            tr(
-                "(not set; Enter to skip)",
-                "（未设置；直接回车跳过）",
-            )
-            .to_string()
+            tr("(not set; Enter to skip)", "（未设置；直接回车跳过）").to_string()
         } else {
             format!(
                 "{} {}",
@@ -120,20 +116,26 @@ fn format_role_markdown(
     }
 }
 
+type RoleMetadata = (Option<String>, Option<f64>, Option<f64>, Option<String>);
+
 fn prompt_role_metadata(
     config: &Config,
     cur_model: Option<String>,
     cur_temp: Option<f64>,
     cur_top_p: Option<f64>,
     cur_tools: Option<String>,
-) -> Result<(Option<String>, Option<f64>, Option<f64>, Option<String>)> {
+) -> Result<RoleMetadata> {
     let mut model_id = cur_model;
     let cur_model_label = model_id.as_deref().unwrap_or("null");
     let opt_keep = tr("Keep model unchanged", "保持模型不变");
     let opt_pick = tr("Pick model (fuzzy search)", "模糊选择模型");
     let opt_clear = tr("Clear model (use default)", "清空（跟随全局默认）");
     let model_choice = Select::new(
-        &format!("{} [{}]:", tr("Role model", "角色指定模型"), cur_model_label),
+        &format!(
+            "{} [{}]:",
+            tr("Role model", "角色指定模型"),
+            cur_model_label
+        ),
         vec![opt_keep, opt_pick, opt_clear],
     )
     .prompt()?;
@@ -267,7 +269,10 @@ impl Config {
                 if !clients.iter().any(|(_, n)| n == name) {
                     bail!(
                         "{} '{name}'",
-                        tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商")
+                        tr(
+                            "Provider not found in config.yaml:",
+                            "config.yaml 中未找到供应商"
+                        )
                     );
                 }
                 name.to_string()
@@ -382,11 +387,7 @@ impl Config {
                 ));
                 owned_edits.push((
                     "session_token",
-                    prompt_field_edit(
-                        "AWS Session Token",
-                        &read_str_field("session_token"),
-                        true,
-                    )?,
+                    prompt_field_edit("AWS Session Token", &read_str_field("session_token"), true)?,
                 ));
             }
             _ => {
@@ -400,11 +401,7 @@ impl Config {
                 ));
                 owned_edits.push((
                     "api_key",
-                    prompt_field_edit(
-                        tr("API Key", "API 密钥"),
-                        &read_str_field("api_key"),
-                        true,
-                    )?,
+                    prompt_field_edit(tr("API Key", "API 密钥"), &read_str_field("api_key"), true)?,
                 ));
                 if client_type == "openai" {
                     owned_edits.push((
@@ -469,7 +466,10 @@ impl Config {
             .prompt()?
         {
             let proxy_edit = prompt_field_edit(
-                tr("Proxy URL (e.g. socks5://127.0.0.1:1080)", "代理地址（如 socks5://127.0.0.1:1080）"),
+                tr(
+                    "Proxy URL (e.g. socks5://127.0.0.1:1080)",
+                    "代理地址（如 socks5://127.0.0.1:1080）",
+                ),
                 &cur_proxy,
                 false,
             )?;
@@ -613,7 +613,10 @@ impl Config {
                 .ok_or_else(|| {
                     anyhow!(
                         "{} '{target}'",
-                        tr("Model not found in config.yaml:", "config.yaml 中未找到模型：")
+                        tr(
+                            "Model not found in config.yaml:",
+                            "config.yaml 中未找到模型："
+                        )
                     )
                 })?,
             None => {
@@ -674,10 +677,7 @@ impl Config {
         let (client_idx, client_name, mut model, full_id) = entries[chosen_idx].clone();
         let original_name = model.name.clone();
 
-        println!(
-            "{} {full_id}",
-            tr("Editing model:", "正在编辑模型：")
-        );
+        println!("{} {full_id}", tr("Editing model:", "正在编辑模型："));
 
         let types = vec!["chat", "embedding", "reranker"];
         let start_type_idx = types
@@ -726,8 +726,7 @@ impl Config {
             ))
             .with_default(&out_cur)
             .prompt()?;
-            model.max_output_tokens =
-                parse_opt_isize_edit(out_in.trim(), model.max_output_tokens)?;
+            model.max_output_tokens = parse_opt_isize_edit(out_in.trim(), model.max_output_tokens)?;
 
             model.require_max_tokens = Confirm::new(tr(
                 "require_max_tokens (always send max_tokens in request)?",
@@ -796,10 +795,7 @@ impl Config {
         .with_default(false)
         .prompt()?
         {
-            let ip_cur = model
-                .input_price
-                .map(|v| v.to_string())
-                .unwrap_or_default();
+            let ip_cur = model.input_price.map(|v| v.to_string()).unwrap_or_default();
             let ip_in = Text::new("input_price (USD per 1M tokens; '-' to clear):")
                 .with_default(&ip_cur)
                 .prompt()?;
@@ -955,7 +951,10 @@ impl Config {
         if custom_roles.is_empty() {
             bail!(
                 "{}",
-                tr("No custom roles found to update.", "没有可更新的自定义角色。")
+                tr(
+                    "No custom roles found to update.",
+                    "没有可更新的自定义角色。"
+                )
             );
         }
 
@@ -1032,7 +1031,10 @@ impl Config {
             "Edit role metadata (model / temperature / top_p / use_tools)",
             "编辑角色元数据（模型 / temperature / top_p / use_tools）",
         );
-        let action_edit_editor = tr("Open full file in external editor", "用外部编辑器打开完整文件");
+        let action_edit_editor = tr(
+            "Open full file in external editor",
+            "用外部编辑器打开完整文件",
+        );
         let choice = Select::new(
             tr("How to update this role?", "如何更新该角色？"),
             vec![
@@ -1110,7 +1112,10 @@ impl Config {
         let cfg = config.read();
         let all_sessions = cfg.list_all_session_names();
         if all_sessions.is_empty() {
-            bail!("{}", tr("No saved sessions found.", "没有找到已保存的会话。"));
+            bail!(
+                "{}",
+                tr("No saved sessions found.", "没有找到已保存的会话。")
+            );
         }
 
         let old_name = match name_arg {
@@ -1223,10 +1228,7 @@ impl Config {
             let _ = remove_file(&old_path);
         }
 
-        println!(
-            "✓ {} '{new_name}'.",
-            tr("Updated session", "已更新会话")
-        );
+        println!("✓ {} '{new_name}'.", tr("Updated session", "已更新会话"));
         Ok(())
     }
 
@@ -1479,7 +1481,8 @@ impl Config {
 
         ensure_parent_exists(&path)?;
         if mode == opt_editor {
-            let template = "variables:\n  - name: input\n    rest: true\nsteps:\n  - \"{{input}}\"\n";
+            let template =
+                "variables:\n  - name: input\n    rest: true\nsteps:\n  - \"{{input}}\"\n";
             std::fs::write(&path, template)?;
             let editor = self.editor()?;
             edit_file(&editor, &path)?;
@@ -1609,7 +1612,10 @@ impl Config {
             );
         }
 
-        let opt_edit = tr("Edit macro file in external editor", "用外部编辑器编辑宏文件");
+        let opt_edit = tr(
+            "Edit macro file in external editor",
+            "用外部编辑器编辑宏文件",
+        );
         let opt_rename_only = tr("Keep content unchanged", "保持宏内容不变");
         let choice = Select::new(
             tr("How to update this macro?", "如何更新该宏？"),

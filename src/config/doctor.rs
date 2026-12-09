@@ -1,5 +1,7 @@
 use super::*;
-use crate::client::{client_config_info, fetch_models_for_client, list_client_names, Model, ModelType};
+use crate::client::{
+    client_config_info, fetch_models_for_client, list_client_names, Model, ModelType,
+};
 use crate::i18n::{current_lang, tr, Lang};
 use std::time::Duration;
 
@@ -23,7 +25,10 @@ impl DoctorStats {
 
     fn error(&mut self, msg: &str) {
         self.err += 1;
-        println!("  {}", color_text(&format!("✗ {msg}"), nu_ansi_term::Color::Red));
+        println!(
+            "  {}",
+            color_text(&format!("✗ {msg}"), nu_ansi_term::Color::Red)
+        );
     }
 }
 
@@ -138,23 +143,20 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                 Err(err) => {
                     stats.error(&format!(
                         "{}: {err}",
-                        tr("YAML syntax error in config.yaml", "config.yaml 存在 YAML 语法错误")
+                        tr(
+                            "YAML syntax error in config.yaml",
+                            "config.yaml 存在 YAML 语法错误"
+                        )
                     ));
                     None
                 }
                 Ok(_) => {
-                    stats.pass(tr(
-                        "YAML syntax is valid",
-                        "config.yaml 语法校验通过",
-                    ));
+                    stats.pass(tr("YAML syntax is valid", "config.yaml 语法校验通过"));
                     match serde_yaml::from_str::<Config>(&raw) {
                         Err(err) => {
                             stats.error(&format!(
                                 "{}: {err}",
-                                tr(
-                                    "Config schema / field type error",
-                                    "配置结构或字段类型错误"
-                                )
+                                tr("Config schema / field type error", "配置结构或字段类型错误")
                             ));
                             None
                         }
@@ -249,7 +251,10 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
             None => {
                 stats.warn(&format!(
                     "{}: '{}' — {}",
-                    tr("Configured editor not found in PATH", "配置的编辑器未在 PATH 中找到"),
+                    tr(
+                        "Configured editor not found in PATH",
+                        "配置的编辑器未在 PATH 中找到"
+                    ),
                     editor_cmd,
                     tr(
                         "update via `aichat-lg --config set editor <cmd>`.",
@@ -291,10 +296,7 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                         "install `pandoc` to load .docx files",
                         "安装 `pandoc` 后可解析 .docx 文件",
                     ),
-                    _ => tr(
-                        "command not found in PATH",
-                        "命令未在 PATH 中找到",
-                    ),
+                    _ => tr("command not found in PATH", "命令未在 PATH 中找到"),
                 };
                 stats.warn(&format!(
                     "document_loaders.{ext} ('{bin}'): {} ({install_hint})",
@@ -316,7 +318,10 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
         Err(_) => {
             stats.warn(&format!(
                 "{}: '{}'",
-                tr("Shell executable not found in PATH", "Shell 可执行文件未在 PATH 中找到"),
+                tr(
+                    "Shell executable not found in PATH",
+                    "Shell 可执行文件未在 PATH 中找到"
+                ),
                 SHELL.cmd
             ));
         }
@@ -494,10 +499,7 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                 {
                     stats.warn(&format!(
                         "{} [{}]: {}",
-                        tr(
-                            "Live /models probe skipped",
-                            "跳过线上 /models 探测"
-                        ),
+                        tr("Live /models probe skipped", "跳过线上 /models 探测"),
                         resolved_model.client_name(),
                         err_str
                     ));

@@ -532,14 +532,10 @@ impl Config {
             "{} '{}' {}",
             tr("NOTE: Remember to restart", "提示：如果修改了配置文件"),
             config_path.display(),
-            tr(
-                "if there are changes made.",
-                "，请重启程序以使更改生效。"
-            ),
+            tr("if there are changes made.", "，请重启程序以使更改生效。"),
         );
         Ok(())
     }
-
 
     pub fn read_top_level_scalar(content: &str, key: &str) -> Option<String> {
         yaml_edit::read_top_level_scalar(content, key)
@@ -590,12 +586,16 @@ impl Config {
             let defaults: Vec<_> = all_clients
                 .iter()
                 .filter(|(_, _, _, _, is_def)| *is_def)
-                .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                .map(|(idx, name, cfg, models, _)| {
+                    (*idx, name.clone(), cfg.clone(), models.clone())
+                })
                 .collect();
             if defaults.is_empty() {
                 all_clients
                     .iter()
-                    .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                    .map(|(idx, name, cfg, models, _)| {
+                        (*idx, name.clone(), cfg.clone(), models.clone())
+                    })
                     .collect()
             } else {
                 defaults
@@ -604,13 +604,21 @@ impl Config {
             let matched: Vec<_> = all_clients
                 .iter()
                 .filter(|(_, name, _, _, _)| name == target)
-                .map(|(idx, name, cfg, models, _)| (*idx, name.clone(), cfg.clone(), models.clone()))
+                .map(|(idx, name, cfg, models, _)| {
+                    (*idx, name.clone(), cfg.clone(), models.clone())
+                })
                 .collect();
             if matched.is_empty() {
-                let all_names: Vec<_> = all_clients.iter().map(|(_, n, _, _, _)| n.clone()).collect();
+                let all_names: Vec<_> = all_clients
+                    .iter()
+                    .map(|(_, n, _, _, _)| n.clone())
+                    .collect();
                 bail!(
                     "{} '{target}'. {}: {}",
-                    tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商"),
+                    tr(
+                        "Provider not found in config.yaml:",
+                        "config.yaml 中未找到供应商"
+                    ),
                     tr("Configured providers", "已配置的供应商"),
                     all_names.join(", ")
                 );
@@ -626,8 +634,10 @@ impl Config {
                     )
                 );
             }
-            let provider_names: Vec<String> =
-                all_clients.iter().map(|(_, n, _, _, _)| n.clone()).collect();
+            let provider_names: Vec<String> = all_clients
+                .iter()
+                .map(|(_, n, _, _, _)| n.clone())
+                .collect();
             let default_indices: Vec<usize> = all_clients
                 .iter()
                 .enumerate()
@@ -644,8 +654,11 @@ impl Config {
             .with_validator(|list: &[ListOption<&String>]| {
                 if list.is_empty() {
                     Ok(Validation::Invalid(
-                        tr("At least one provider must be selected", "至少需要选择一个供应商")
-                            .into(),
+                        tr(
+                            "At least one provider must be selected",
+                            "至少需要选择一个供应商",
+                        )
+                        .into(),
                     ))
                 } else {
                     Ok(Validation::Valid)
@@ -761,11 +774,7 @@ impl Config {
 
         if raw_content != original_content {
             yaml_edit::write_config_file(&config_path, &raw_content)?;
-            println!(
-                "✓ {} '{}'",
-                tr("Updated", "已更新"),
-                config_path.display()
-            );
+            println!("✓ {} '{}'", tr("Updated", "已更新"), config_path.display());
         } else if updated_clients > 0 {
             println!("{}", tr("No model changes.", "模型列表无变化。"));
         }
@@ -775,7 +784,10 @@ impl Config {
                 "{}",
                 warning_text(&format!(
                     "⚠ {} '{}'. {}",
-                    tr("Current default model was removed:", "当前默认模型已被移除："),
+                    tr(
+                        "Current default model was removed:",
+                        "当前默认模型已被移除："
+                    ),
                     current_model_id,
                     tr(
                         "Run `aichat-lg --set-default-model` to choose a new default model.",
@@ -797,7 +809,6 @@ impl Config {
 
         Ok(())
     }
-
 
     pub fn delete_models(config: &GlobalConfig, model_arg: Option<&str>) -> Result<()> {
         let config_path = Self::config_file();
@@ -840,7 +851,10 @@ impl Config {
                 if exact_matches.is_empty() {
                     bail!(
                         "{} '{target}'. {}",
-                        tr("Model not found in config.yaml:", "config.yaml 中未找到模型"),
+                        tr(
+                            "Model not found in config.yaml:",
+                            "config.yaml 中未找到模型"
+                        ),
                         tr(
                             "Run `aichat-lg --list-models` to see available models.",
                             "请运行 `aichat-lg --list-models` 查看可用模型。"
@@ -859,8 +873,10 @@ impl Config {
                         )
                     );
                 }
-                let all_ids: Vec<String> =
-                    explicit_entries.iter().map(|(_, _, _, id)| id.clone()).collect();
+                let all_ids: Vec<String> = explicit_entries
+                    .iter()
+                    .map(|(_, _, _, id)| id.clone())
+                    .collect();
                 let selected = MultiSelect::new(
                     tr(
                         "Select model(s) to delete (Space to toggle, Enter to confirm):",
@@ -871,8 +887,11 @@ impl Config {
                 .with_validator(|list: &[ListOption<&String>]| {
                     if list.is_empty() {
                         Ok(Validation::Invalid(
-                            tr("At least one model must be selected", "至少需要选择一个模型")
-                                .into(),
+                            tr(
+                                "At least one model must be selected",
+                                "至少需要选择一个模型",
+                            )
+                            .into(),
                         ))
                     } else {
                         Ok(Validation::Valid)
@@ -924,7 +943,10 @@ impl Config {
                     "{}",
                     warning_text(&format!(
                         "⚠ {} '{}'. {}",
-                        tr("Current default model was deleted:", "当前默认模型已被删除："),
+                        tr(
+                            "Current default model was deleted:",
+                            "当前默认模型已被删除："
+                        ),
                         cfg.model_id,
                         tr(
                             "Run `aichat-lg --set-default-model` to set a new one.",
@@ -937,7 +959,6 @@ impl Config {
 
         Ok(())
     }
-
 
     pub fn set_default_model(config: &GlobalConfig, model_arg: Option<&str>) -> Result<()> {
         let config_path = Self::config_file();
@@ -1032,7 +1053,8 @@ impl Config {
         {
             let mut guard = config.write();
             guard.model_id = target_model_id.clone();
-            if let Ok(model) = Model::retrieve_model(&fresh_cfg, &target_model_id, ModelType::Chat) {
+            if let Ok(model) = Model::retrieve_model(&fresh_cfg, &target_model_id, ModelType::Chat)
+            {
                 guard.model = model;
             }
         }
@@ -1059,7 +1081,6 @@ impl Config {
 
         Ok(())
     }
-
 
     pub fn set_default_language(lang_arg: Option<&str>) -> Result<()> {
         let setting = match lang_arg {
@@ -1133,7 +1154,6 @@ impl Config {
 
         Ok(())
     }
-
 
     pub async fn add_provider(config: &GlobalConfig, provider_arg: Option<&str>) -> Result<()> {
         if !*IS_STDOUT_TERMINAL {
@@ -1302,7 +1322,10 @@ impl Config {
                 if found.is_empty() {
                     bail!(
                         "{} '{target}'",
-                        tr("Provider not found in config.yaml:", "config.yaml 中未找到供应商")
+                        tr(
+                            "Provider not found in config.yaml:",
+                            "config.yaml 中未找到供应商"
+                        )
                     );
                 }
                 found
@@ -1328,15 +1351,19 @@ impl Config {
                 .with_validator(|list: &[ListOption<&String>]| {
                     if list.is_empty() {
                         Ok(Validation::Invalid(
-                            tr("At least one provider must be selected", "至少需要选择一个供应商")
-                                .into(),
+                            tr(
+                                "At least one provider must be selected",
+                                "至少需要选择一个供应商",
+                            )
+                            .into(),
                         ))
                     } else {
                         Ok(Validation::Valid)
                     }
                 })
                 .prompt()?;
-                if !manage::confirm_delete_interactive(tr("provider(s)", "个供应商"), &picked)? {
+                if !manage::confirm_delete_interactive(tr("provider(s)", "个供应商"), &picked)?
+                {
                     return Ok(());
                 }
                 let set: HashSet<String> = picked.into_iter().collect();
@@ -1351,7 +1378,7 @@ impl Config {
         let mut deleted_names = Vec::new();
         // Delete from highest index down so earlier indices remain valid
         let mut sorted = selected;
-        sorted.sort_by(|a, b| b.0.cmp(&a.0));
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (idx, name) in sorted {
             raw_content = yaml_edit::delete_client_config(&raw_content, idx, &name)?;
             deleted_names.push(name);
@@ -1371,7 +1398,10 @@ impl Config {
                 "{}",
                 warning_text(&format!(
                     "⚠ {} '{}'. {}",
-                    tr("Current default model belonged to a deleted provider:", "当前默认模型所属的供应商已被删除："),
+                    tr(
+                        "Current default model belonged to a deleted provider:",
+                        "当前默认模型所属的供应商已被删除："
+                    ),
                     cfg.model_id,
                     tr(
                         "Run `aichat-lg --set-default-model` to set a new default model.",
@@ -1418,8 +1448,11 @@ impl Config {
                 .with_validator(|list: &[ListOption<&String>]| {
                     if list.is_empty() {
                         Ok(Validation::Invalid(
-                            tr("At least one session must be selected", "至少需要选择一个会话")
-                                .into(),
+                            tr(
+                                "At least one session must be selected",
+                                "至少需要选择一个会话",
+                            )
+                            .into(),
                         ))
                     } else {
                         Ok(Validation::Valid)
@@ -1481,7 +1514,10 @@ impl Config {
                             tr("Cannot delete built-in role", "无法删除内置角色")
                         );
                     }
-                    bail!("{} '{name}'", tr("Custom role not found:", "未找到自定义角色："));
+                    bail!(
+                        "{} '{name}'",
+                        tr("Custom role not found:", "未找到自定义角色：")
+                    );
                 }
                 vec![name.to_string()]
             }
@@ -1496,7 +1532,10 @@ impl Config {
                     );
                 }
                 if custom_roles.is_empty() {
-                    bail!("{}", tr("No custom roles to delete.", "没有可删除的自定义角色。"));
+                    bail!(
+                        "{}",
+                        tr("No custom roles to delete.", "没有可删除的自定义角色。")
+                    );
                 }
                 let picked = MultiSelect::new(
                     tr(
@@ -1508,8 +1547,7 @@ impl Config {
                 .with_validator(|list: &[ListOption<&String>]| {
                     if list.is_empty() {
                         Ok(Validation::Invalid(
-                            tr("At least one role must be selected", "至少需要选择一个角色")
-                                .into(),
+                            tr("At least one role must be selected", "至少需要选择一个角色").into(),
                         ))
                     } else {
                         Ok(Validation::Valid)
@@ -1614,7 +1652,10 @@ impl Config {
                     bail!("{} {label}", tr("No items to delete for", "没有可删除的"));
                 }
                 let picked = MultiSelect::new(
-                    &format!("{} {label}:", tr("Select items to delete for", "选择要删除的")),
+                    &format!(
+                        "{} {label}:",
+                        tr("Select items to delete for", "选择要删除的")
+                    ),
                     available,
                 )
                 .with_validator(|list: &[ListOption<&String>]| {
@@ -1653,7 +1694,6 @@ impl Config {
         );
         Ok(())
     }
-
 
     pub fn current_model(&self) -> &Model {
         if let Some(session) = self.session.as_ref() {
@@ -1820,7 +1860,10 @@ impl Config {
             bail!("{} {kind}", tr("No items to delete for", "没有可删除的"))
         }
 
-        let prompt = format!("{} {kind}:", tr("Select items to delete for", "选择要删除的"));
+        let prompt = format!(
+            "{} {kind}:",
+            tr("Select items to delete for", "选择要删除的")
+        );
         let select_names = MultiSelect::new(&prompt, names)
             .with_validator(|list: &[ListOption<&String>]| {
                 if list.is_empty() {
@@ -1852,13 +1895,9 @@ impl Config {
                 }
             }
         }
-        println!(
-            "✓ {} {kind}.",
-            tr("Successfully deleted", "已成功删除")
-        );
+        println!("✓ {} {kind}.", tr("Successfully deleted", "已成功删除"));
         Ok(())
     }
-
 
     pub fn set_temperature(&mut self, value: Option<f64>) {
         match self.role_like_mut() {
@@ -1912,7 +1951,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn set_rag_top_k(config: &GlobalConfig, value: usize) -> Result<()> {
         let has_rag = config.read().rag.is_some();
         match has_rag {
@@ -1924,7 +1962,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn set_wrap(&mut self, value: &str) -> Result<()> {
         if value == "no" {
@@ -1939,7 +1976,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn set_max_output_tokens(&mut self, value: Option<isize>) {
         match self.role_like_mut() {
@@ -1965,7 +2001,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn use_prompt(&mut self, prompt: &str) -> Result<()> {
         let mut role = Role::new(TEMP_ROLE_NAME, prompt);
         role.set_model(self.current_model().clone());
@@ -1989,7 +2024,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn role_info(&self) -> Result<String> {
         if let Some(session) = &self.session {
@@ -2015,7 +2049,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn retrieve_role(&self, name: &str) -> Result<Role> {
         let names = Self::list_roles(false);
@@ -2064,7 +2097,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn edit_role(&mut self) -> Result<()> {
         let role_name;
         if let Some(session) = self.session.as_ref() {
@@ -2095,7 +2127,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn save_role(&mut self, name: Option<&str>) -> Result<()> {
         let mut role_name = match &self.role {
@@ -2131,7 +2162,6 @@ impl Config {
 
         Ok(())
     }
-
 
     pub fn all_roles() -> Vec<Role> {
         let mut roles: HashMap<String, Role> = Role::list_builtin_roles()
@@ -2233,7 +2263,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn session_info(&self) -> Result<String> {
         if let Some(session) = &self.session {
             let render_options = self.render_options()?;
@@ -2262,7 +2291,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn save_session(&mut self, name: Option<&str>) -> Result<()> {
         let session_name = match &self.session {
             Some(session) => match name {
@@ -2280,7 +2308,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn edit_session(&mut self) -> Result<()> {
         let name = match &self.session {
@@ -2301,7 +2328,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn empty_session(&mut self) -> Result<()> {
         if let Some(session) = self.session.as_mut() {
             if let Some(agent) = self.agent.as_ref() {
@@ -2314,7 +2340,6 @@ impl Config {
         self.discontinuous_last_message();
         Ok(())
     }
-
 
     pub fn undo_session(&mut self) -> Result<String> {
         let question = if let Some(session) = self.session.as_mut() {
@@ -2353,7 +2378,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn list_sessions(&self) -> Vec<String> {
         list_file_names(self.sessions_dir(), ".yaml")
     }
@@ -2379,18 +2403,11 @@ impl Config {
             .into_iter()
             .map(|name| {
                 let path = self.session_file(&name);
-                let (model, turn_count, search_secondary, preview) =
-                    summarize_session_file(&path);
+                let (model, turn_count, search_secondary, preview) = summarize_session_file(&path);
                 let detail = if model.is_empty() {
-                    format!(
-                        "[{turn_count} {}]",
-                        tr("turns", "轮")
-                    )
+                    format!("[{turn_count} {}]", tr("turns", "轮"))
                 } else {
-                    format!(
-                        "[{model} | {turn_count} {}]",
-                        tr("turns", "轮")
-                    )
+                    format!("[{model} | {turn_count} {}]", tr("turns", "轮"))
                 };
                 PickerItem {
                     value: name.clone(),
@@ -2407,11 +2424,7 @@ impl Config {
         let initial_query = initial_query.unwrap_or_default().to_string();
         let (title, items, enable_search_modes, show_preview) = match kind {
             "session" => (
-                tr(
-                    "Select Session",
-                    "选择会话",
-                )
-                .to_string(),
+                tr("Select Session", "选择会话").to_string(),
                 self.build_session_picker_items(),
                 true,
                 true,
@@ -2714,7 +2727,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn is_compressing_session(&self) -> bool {
         self.session
             .as_ref()
@@ -2768,7 +2780,6 @@ impl Config {
         Ok(())
     }
 
-
     pub async fn use_rag(
         config: &GlobalConfig,
         rag: Option<&str>,
@@ -2802,7 +2813,6 @@ impl Config {
         config.write().rag = Some(Arc::new(rag));
         Ok(())
     }
-
 
     pub async fn edit_rag_docs(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
@@ -2840,7 +2850,6 @@ impl Config {
         Ok(())
     }
 
-
     pub async fn rebuild_rag(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
             Some(v) => v.as_ref().clone(),
@@ -2852,7 +2861,6 @@ impl Config {
         config.write().rag = Some(Arc::new(rag));
         Ok(())
     }
-
 
     pub fn rag_sources(config: &GlobalConfig) -> Result<String> {
         match config.read().rag.as_ref() {
@@ -2876,7 +2884,6 @@ impl Config {
         self.rag.take();
         Ok(())
     }
-
 
     pub async fn search_rag(
         config: &GlobalConfig,
@@ -2951,7 +2958,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn agent_info(&self) -> Result<String> {
         if let Some(agent) = &self.agent {
             agent.export()
@@ -2991,7 +2997,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn exit_agent(&mut self) -> Result<()> {
         self.exit_session()?;
         if self.agent.take().is_some() {
@@ -3000,7 +3005,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn exit_agent_session(&mut self) -> Result<()> {
         self.exit_session()?;
@@ -3012,7 +3016,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn list_macros() -> Vec<String> {
         list_file_names(Self::macros_dir(), ".yaml")
@@ -3048,7 +3051,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn apply_prelude(&mut self) -> Result<()> {
         if self.macro_flag || !self.state().is_empty() {
@@ -3089,7 +3091,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     pub fn select_functions(&self, role: &Role) -> Option<Vec<FunctionDeclaration>> {
         let mut functions = vec![];
@@ -3220,26 +3221,99 @@ impl Config {
                 ".set" => self.complete_set_keys(),
                 ".config" => {
                     let mut v = vec![
-                        ("help ".into(), Some(tr("Show --config usage, effects & recommendations", "查看配置用法、效果说明与推荐设置").into())),
-                        ("preset ".into(), Some(tr("Apply a built-in or custom preset", "应用内置或自定义推荐配置方案").into())),
-                        ("save-preset ".into(), Some(tr("Save current settings as a preset", "将当前配置保存为预设").into())),
-                        ("delete-preset ".into(), Some(tr("Delete custom preset(s)", "删除自定义预设").into())),
-                        ("list ".into(), Some(tr("List all settings", "列出全部配置项").into())),
-                        ("get ".into(), Some(tr("Get a setting value", "查看指定配置项").into())),
-                        ("set ".into(), Some(tr("Set and save a setting", "修改并保存配置项").into())),
-                        ("unset ".into(), Some(tr("Reset a setting to default", "重置配置项为默认值").into())),
+                        (
+                            "help ".into(),
+                            Some(
+                                tr(
+                                    "Show --config usage, effects & recommendations",
+                                    "查看配置用法、效果说明与推荐设置",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "preset ".into(),
+                            Some(
+                                tr(
+                                    "Apply a built-in or custom preset",
+                                    "应用内置或自定义推荐配置方案",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "save-preset ".into(),
+                            Some(
+                                tr("Save current settings as a preset", "将当前配置保存为预设")
+                                    .into(),
+                            ),
+                        ),
+                        (
+                            "delete-preset ".into(),
+                            Some(tr("Delete custom preset(s)", "删除自定义预设").into()),
+                        ),
+                        (
+                            "list ".into(),
+                            Some(tr("List all settings", "列出全部配置项").into()),
+                        ),
+                        (
+                            "get ".into(),
+                            Some(tr("Get a setting value", "查看指定配置项").into()),
+                        ),
+                        (
+                            "set ".into(),
+                            Some(tr("Set and save a setting", "修改并保存配置项").into()),
+                        ),
+                        (
+                            "unset ".into(),
+                            Some(tr("Reset a setting to default", "重置配置项为默认值").into()),
+                        ),
                     ];
-                    v.extend(self.complete_set_keys().into_iter().filter(|(k, _)| k != "--save "));
+                    v.extend(
+                        self.complete_set_keys()
+                            .into_iter()
+                            .filter(|(k, _)| k != "--save "),
+                    );
                     v
                 }
                 ".guide" => {
                     vec![
-                        ("quickstart".into(), Some(tr("First-time setup & shell completions", "首次上手与 Shell 补全").into())),
-                        ("providers".into(), Some(tr("Provider & model management", "供应商与模型管理").into())),
-                        ("config".into(), Some(tr("Configuration usage & presets", "配置中心与推荐预设").into())),
-                        ("repl".into(), Some(tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令").into())),
-                        ("workflows".into(), Some(tr("Roles, sessions, RAG, macros & agents", "角色、会话、RAG、宏与智能体").into())),
-                        ("all".into(), Some(tr("Full built-in handbook", "完整内置指南").into())),
+                        (
+                            "quickstart".into(),
+                            Some(
+                                tr(
+                                    "First-time setup & shell completions",
+                                    "首次上手与 Shell 补全",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "providers".into(),
+                            Some(tr("Provider & model management", "供应商与模型管理").into()),
+                        ),
+                        (
+                            "config".into(),
+                            Some(tr("Configuration usage & presets", "配置中心与推荐预设").into()),
+                        ),
+                        (
+                            "repl".into(),
+                            Some(tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令").into()),
+                        ),
+                        (
+                            "workflows".into(),
+                            Some(
+                                tr(
+                                    "Roles, sessions, RAG, macros & agents",
+                                    "角色、会话、RAG、宏与智能体",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "all".into(),
+                            Some(tr("Full built-in handbook", "完整内置指南").into()),
+                        ),
                     ]
                 }
                 ".delete" => {
@@ -3274,7 +3348,10 @@ impl Config {
                     .map(|s| (format!("{} ", s.key), Some(s.desc().to_string())))
                     .collect();
             } else if args[0] == "help" {
-                values.push(("all".into(), Some(tr("All 36 config keys", "全部 36 项配置说明").into())));
+                values.push((
+                    "all".into(),
+                    Some(tr("All 36 config keys", "全部 36 项配置说明").into()),
+                ));
                 for g in settings::ConfigGroup::ALL {
                     values.push((g.id().into(), Some(g.label().into())));
                 }
@@ -3350,7 +3427,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn load_models_override() -> Result<Vec<ProviderModels>> {
         let model_override_path = Self::models_override_file();
         let err = || {
@@ -3425,7 +3501,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     fn generate_prompt_context(&self) -> HashMap<&str, String> {
         let mut output = HashMap::new();
@@ -3515,7 +3590,6 @@ impl Config {
         Ok(())
     }
 
-
     pub fn after_chat_completion(
         &mut self,
         input: &Input,
@@ -3531,7 +3605,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     fn discontinuous_last_message(&mut self) {
         if let Some(last_message) = self.last_message.as_mut() {
@@ -3616,7 +3689,6 @@ impl Config {
         Ok(())
     }
 
-
     fn init_agent_session_variables(&mut self, new_session: bool) -> Result<()> {
         let (agent, session) = match (self.agent.as_mut(), self.session.as_mut()) {
             (Some(agent), Some(session)) => (agent, session),
@@ -3654,7 +3726,6 @@ impl Config {
         }
         Ok(())
     }
-
 
     fn open_message_file(&self) -> Result<File> {
         let path = self.messages_file();
@@ -3865,7 +3936,6 @@ impl Config {
         Ok(())
     }
 
-
     fn setup_model(&mut self) -> Result<()> {
         let mut model_id = self.model_id.clone();
         if model_id.is_empty() {
@@ -3879,7 +3949,6 @@ impl Config {
         self.model_id = model_id;
         Ok(())
     }
-
 
     fn setup_document_loaders(&mut self) {
         [("pdf", "pdftotext $1 -"), ("docx", "pandoc --to plain $1")]
@@ -4332,10 +4401,7 @@ fn summarize_session_file(path: &Path) -> (String, usize, String, String) {
 
     if let Some(messages) = val.get("messages").and_then(|v| v.as_sequence()) {
         for msg in messages {
-            let role = msg
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or_default();
             let text = extract_session_msg_text(msg.get("content"));
             if role == "user" {
                 turn_count += 1;

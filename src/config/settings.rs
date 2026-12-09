@@ -566,22 +566,14 @@ impl Config {
                 if self.mapping_tools.is_empty() {
                     "{}".into()
                 } else {
-                    format!(
-                        "{} {}",
-                        self.mapping_tools.len(),
-                        tr("entry(s)", "项")
-                    )
+                    format!("{} {}", self.mapping_tools.len(), tr("entry(s)", "项"))
                 }
             }
             "document_loaders" => {
                 if self.document_loaders.is_empty() {
                     "{}".into()
                 } else {
-                    format!(
-                        "{} {}",
-                        self.document_loaders.len(),
-                        tr("entry(s)", "项")
-                    )
+                    format!("{} {}", self.document_loaders.len(), tr("entry(s)", "项"))
                 }
             }
             "serve_addr" => self
@@ -807,7 +799,10 @@ impl Config {
                     Some(v) => println!("{v}"),
                     None => bail!(
                         "{} '{entry_key}'",
-                        tr("Entry not found in mapping_tools:", "mapping_tools 中未找到项：")
+                        tr(
+                            "Entry not found in mapping_tools:",
+                            "mapping_tools 中未找到项："
+                        )
                     ),
                 },
                 "document_loaders" => match self.document_loaders.get(entry_key) {
@@ -849,10 +844,7 @@ impl Config {
                 return Ok(());
             }
             "rag_template" => {
-                println!(
-                    "{}",
-                    self.rag_template.as_deref().unwrap_or(RAG_TEMPLATE)
-                );
+                println!("{}", self.rag_template.as_deref().unwrap_or(RAG_TEMPLATE));
                 return Ok(());
             }
             _ => {}
@@ -1034,11 +1026,7 @@ impl Config {
         Ok(())
     }
 
-    pub fn remove_map_entry(
-        config: &GlobalConfig,
-        map_key: &str,
-        entry_key: &str,
-    ) -> Result<()> {
+    pub fn remove_map_entry(config: &GlobalConfig, map_key: &str, entry_key: &str) -> Result<()> {
         if map_key != "mapping_tools" && map_key != "document_loaders" {
             bail!(
                 "{} '{map_key}'",
@@ -1060,7 +1048,10 @@ impl Config {
         if !removed {
             bail!(
                 "{} '{map_key}.{entry_key}'",
-                tr("Entry not found in config.yaml:", "config.yaml 中未找到条目：")
+                tr(
+                    "Entry not found in config.yaml:",
+                    "config.yaml 中未找到条目："
+                )
             );
         }
         yaml_edit::write_config_file(&config_path, &updated)?;
@@ -1074,10 +1065,7 @@ impl Config {
             }
         }
 
-        println!(
-            "✓ {} '{map_key}.{entry_key}'.",
-            tr("Removed", "已移除")
-        );
+        println!("✓ {} '{map_key}.{entry_key}'.", tr("Removed", "已移除"));
         Ok(())
     }
 
@@ -1108,11 +1096,8 @@ impl Config {
                 "💾 将当前配置保存为自定义预设",
             )
             .to_string();
-            let delete_preset_label = tr(
-                "🗑️  Delete custom preset(s)",
-                "🗑️  删除自定义预设方案",
-            )
-            .to_string();
+            let delete_preset_label =
+                tr("🗑️  Delete custom preset(s)", "🗑️  删除自定义预设方案").to_string();
             let help_label = tr(
                 "📖 View config usage, effects & recommendations",
                 "📖 查看配置用法、效果说明与推荐设置",
@@ -1194,7 +1179,7 @@ impl Config {
         Ok(())
     }
 
-    fn pick_config_key(&self, ) -> Result<Option<String>> {
+    fn pick_config_key(&self) -> Result<Option<String>> {
         let items: Vec<PickerItem> = CONFIG_SPECS
             .iter()
             .map(|spec| {
@@ -1254,10 +1239,8 @@ impl Config {
     }
 
     fn interactive_group_menu(config: &GlobalConfig, group: ConfigGroup) -> Result<()> {
-        let specs: Vec<&'static ConfigSpec> = CONFIG_SPECS
-            .iter()
-            .filter(|s| s.group == group)
-            .collect();
+        let specs: Vec<&'static ConfigSpec> =
+            CONFIG_SPECS.iter().filter(|s| s.group == group).collect();
 
         loop {
             let back_label = tr("← Back to categories", "← 返回上一级分类").to_string();
@@ -1285,7 +1268,11 @@ impl Config {
             options.push(back_label.clone());
 
             let choice = match Select::new(
-                &format!("[{}] {}", group.label(), tr("Select an item to edit:", "选择要修改的配置项：")),
+                &format!(
+                    "[{}] {}",
+                    group.label(),
+                    tr("Select an item to edit:", "选择要修改的配置项：")
+                ),
                 options,
             )
             .prompt()
@@ -1349,8 +1336,8 @@ impl Config {
                     tr("false - Never enable", "false - 从不自动保存"),
                     tr("null  - Ask interactively", "null  - 退出时询问"),
                 ];
-                let picked = Select::new(&format!("{} ({}):", spec.key, spec.desc()), opts)
-                    .prompt()?;
+                let picked =
+                    Select::new(&format!("{} ({}):", spec.key, spec.desc()), opts).prompt()?;
                 let val = picked.split_whitespace().next().unwrap_or("null");
                 Self::apply_and_persist_setting(config, spec.key, val, true)?;
             }
@@ -1378,17 +1365,15 @@ impl Config {
                 }
                 actions.push(tr("Cancel", "取消"));
 
-                let action = Select::new(
-                    &format!("{} [{}]:", spec.key, current),
-                    actions,
-                )
-                .prompt()?;
+                let action =
+                    Select::new(&format!("{} [{}]:", spec.key, current), actions).prompt()?;
 
                 if action == tr("Cancel", "取消") {
                     return Ok(());
                 } else if action == tr("Clear (set to null)", "清空（设为 null）") {
                     Self::apply_and_persist_setting(config, spec.key, "null", true)?;
-                } else if action == tr("Pick from configured models", "从已配置模型中选择") {
+                } else if action == tr("Pick from configured models", "从已配置模型中选择")
+                {
                     let picked = config.read().pick_item(kind, None)?;
                     if let Some(model_id) = picked {
                         Self::apply_and_persist_setting(config, spec.key, &model_id, true)?;
@@ -1441,7 +1426,10 @@ impl Config {
             ConfigValueKind::Prelude => {
                 let opt_null = tr("None (null)", "清空（设为 null）");
                 let opt_role = tr("Default Role (role:<name>)", "默认角色（role:<角色名>）");
-                let opt_sess = tr("Default Session (session:<name>)", "默认会话（session:<会话名>）");
+                let opt_sess = tr(
+                    "Default Session (session:<name>)",
+                    "默认会话（session:<会话名>）",
+                );
                 let opt_both = tr(
                     "Session + Role (<session>:<role>)",
                     "会话 + 角色（<会话名>:<角色名>）",
@@ -1465,10 +1453,13 @@ impl Config {
                     let existing = config.read().pick_item("session", None)?;
                     let sess = match existing {
                         Some(s) => s,
-                        None => Text::new(tr("Session name (e.g. default or temp):", "输入会话名（如 default 或 temp）："))
-                            .prompt()?
-                            .trim()
-                            .to_string(),
+                        None => Text::new(tr(
+                            "Session name (e.g. default or temp):",
+                            "输入会话名（如 default 或 temp）：",
+                        ))
+                        .prompt()?
+                        .trim()
+                        .to_string(),
                     };
                     if sess.is_empty() {
                         None
@@ -1507,7 +1498,10 @@ impl Config {
             ConfigValueKind::Multiline => {
                 let opt_editor = tr("Edit in external editor", "用外部编辑器编辑");
                 let opt_inline = tr("Enter inline text", "直接输入单行文本");
-                let opt_reset = tr("Reset to built-in default (null)", "恢复内置默认（设为 null）");
+                let opt_reset = tr(
+                    "Reset to built-in default (null)",
+                    "恢复内置默认（设为 null）",
+                );
                 let opt_cancel = tr("Cancel", "取消");
 
                 let choice = Select::new(
@@ -1519,11 +1513,7 @@ impl Config {
                 if choice == opt_reset {
                     Self::apply_and_persist_setting(config, spec.key, "null", true)?;
                 } else if choice == opt_inline {
-                    let cur = config
-                        .read()
-                        .rag_template
-                        .clone()
-                        .unwrap_or_default();
+                    let cur = config.read().rag_template.clone().unwrap_or_default();
                     let val = Text::new(&format!("{}:", spec.key))
                         .with_default(&cur)
                         .prompt()?;
@@ -1555,7 +1545,10 @@ impl Config {
             }
             ConfigValueKind::Float => {
                 let hint = if spec.nullable {
-                    tr("Enter number or 'null' to clear:", "输入小数，或输入 null 清空：")
+                    tr(
+                        "Enter number or 'null' to clear:",
+                        "输入小数，或输入 null 清空：",
+                    )
                 } else {
                     tr("Enter number:", "输入小数：")
                 };
@@ -1590,7 +1583,10 @@ impl Config {
             }
             ConfigValueKind::Usize => {
                 let hint = if spec.nullable {
-                    tr("Enter integer or 'null' to clear:", "输入非负整数，或输入 null 清空：")
+                    tr(
+                        "Enter integer or 'null' to clear:",
+                        "输入非负整数，或输入 null 清空：",
+                    )
                 } else {
                     tr("Enter non-negative integer:", "输入非负整数：")
                 };
@@ -1630,7 +1626,10 @@ impl Config {
                     current
                 };
                 let hint = if spec.nullable {
-                    tr("Leave empty or enter 'null' to reset:", "留空或输入 null 恢复默认：")
+                    tr(
+                        "Leave empty or enter 'null' to reset:",
+                        "留空或输入 null 恢复默认：",
+                    )
                 } else {
                     tr("Enter value:", "输入新值：")
                 };
@@ -1697,7 +1696,10 @@ impl Config {
                 break;
             } else if action == opt_add {
                 let key_prompt = if map_key == "document_loaders" {
-                    tr("File extension (e.g. pdf, docx):", "文件扩展名（如 pdf、docx）：")
+                    tr(
+                        "File extension (e.g. pdf, docx):",
+                        "文件扩展名（如 pdf、docx）：",
+                    )
                 } else {
                     tr("Alias name (e.g. fs):", "工具组别名（如 fs）：")
                 };
@@ -1727,10 +1729,7 @@ impl Config {
                         "加载命令（$1 表示输入文件，可选 $2 表示输出文件）：",
                     )
                 } else {
-                    tr(
-                        "Comma-separated tool names:",
-                        "逗号分隔的工具名列表：",
-                    )
+                    tr("Comma-separated tool names:", "逗号分隔的工具名列表：")
                 };
                 let entry_val = Text::new(val_prompt)
                     .with_default(&existing_val)
@@ -1750,11 +1749,8 @@ impl Config {
                 Self::persist_map_entry(config, map_key, &entry_key, &entry_val)?;
             } else if action == opt_rm {
                 let keys: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
-                let picked = Select::new(
-                    tr("Select entry to remove:", "选择要删除的条目："),
-                    keys,
-                )
-                .prompt()?;
+                let picked = Select::new(tr("Select entry to remove:", "选择要删除的条目："), keys)
+                    .prompt()?;
                 Self::remove_map_entry(config, map_key, &picked)?;
             }
         }
@@ -1812,7 +1808,13 @@ impl Config {
             "highlight" => complete_bool(self.highlight),
             "keybindings" => vec!["emacs".into(), "vi".into()],
             "theme" => vec!["dark".into(), "light".into(), "auto".into()],
-            "wrap" => vec!["no".into(), "auto".into(), "80".into(), "100".into(), "120".into()],
+            "wrap" => vec![
+                "no".into(),
+                "auto".into(),
+                "80".into(),
+                "100".into(),
+                "120".into(),
+            ],
             "language" => vec!["en".into(), "zh".into(), "auto".into()],
             "save_session" => {
                 let save_session = if let Some(session) = &self.session {
@@ -1972,7 +1974,10 @@ fn validate_and_apply_runtime(
                 bail!(
                     "{} '{val}' ({})",
                     tr("Invalid completion_picker value", "无效的补全选择器模式"),
-                    tr("expected auto, always, or never", "支持 auto、always 或 never")
+                    tr(
+                        "expected auto, always, or never",
+                        "支持 auto、always 或 never"
+                    )
                 );
             }
             config.write().completion_picker = lower.clone();
@@ -2008,7 +2013,10 @@ fn validate_and_apply_runtime(
                 bail!(
                     "{} '{val}' ({})",
                     tr("Invalid theme", "无效的主题设置"),
-                    tr("expected dark, light, or auto/null", "支持 dark、light 或 auto/null")
+                    tr(
+                        "expected dark, light, or auto/null",
+                        "支持 dark、light 或 auto/null"
+                    )
                 );
             }
         }
@@ -2126,12 +2134,16 @@ fn validate_and_apply_runtime(
         "rag_chunk_size" => {
             let parsed: Option<usize> = parse_value(val)?;
             config.write().rag_chunk_size = parsed;
-            Ok(parsed.map(|n| YamlValue::Int(n as i64)).unwrap_or(YamlValue::Null))
+            Ok(parsed
+                .map(|n| YamlValue::Int(n as i64))
+                .unwrap_or(YamlValue::Null))
         }
         "rag_chunk_overlap" => {
             let parsed: Option<usize> = parse_value(val)?;
             config.write().rag_chunk_overlap = parsed;
-            Ok(parsed.map(|n| YamlValue::Int(n as i64)).unwrap_or(YamlValue::Null))
+            Ok(parsed
+                .map(|n| YamlValue::Int(n as i64))
+                .unwrap_or(YamlValue::Null))
         }
         "rag_template" => {
             if is_null_str(val) {
@@ -2201,7 +2213,11 @@ fn validate_and_apply_runtime(
             config.write().sync_models_url = parsed.clone();
             Ok(parsed.map(YamlValue::Str).unwrap_or(YamlValue::Null))
         }
-        _ => bail!("{} '{}'", tr("Unsupported config key", "不支持的配置项"), spec.key),
+        _ => bail!(
+            "{} '{}'",
+            tr("Unsupported config key", "不支持的配置项"),
+            spec.key
+        ),
     }
 }
 

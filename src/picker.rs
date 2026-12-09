@@ -54,11 +54,11 @@ pub struct PickerOptions {
     pub show_preview: bool,
 }
 
-pub fn parse_effective_query<'a>(
-    query: &'a str,
+pub fn parse_effective_query(
+    query: &str,
     mode: SearchMode,
     enable_modes: bool,
-) -> (SearchMode, &'a str) {
+) -> (SearchMode, &str) {
     if !enable_modes {
         return (mode, query);
     }
@@ -336,9 +336,7 @@ pub fn run_picker(items: &[PickerItem], opts: PickerOptions) -> Result<Option<St
                             continue;
                         }
                         KeyCode::Char('p') => {
-                            if selected > 0 {
-                                selected -= 1;
-                            }
+                            selected = selected.saturating_sub(1);
                             continue;
                         }
                         KeyCode::Char('n') => {
@@ -360,9 +358,7 @@ pub fn run_picker(items: &[PickerItem], opts: PickerOptions) -> Result<Option<St
                         return Ok(None);
                     }
                     KeyCode::Up => {
-                        if selected > 0 {
-                            selected -= 1;
-                        }
+                        selected = selected.saturating_sub(1);
                     }
                     KeyCode::Down => {
                         if !filtered.is_empty() && selected + 1 < filtered.len() {
@@ -422,11 +418,7 @@ fn render_picker_frame(
     width: usize,
 ) -> Result<()> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
-    queue!(
-        buf,
-        cursor::MoveTo(0, 0),
-        terminal::Clear(ClearType::All)
-    )?;
+    queue!(buf, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All))?;
 
     let (effective_mode, effective_query) =
         parse_effective_query(query, mode, opts.enable_search_modes);
@@ -460,7 +452,10 @@ fn render_picker_frame(
         SetForegroundColor(Color::Yellow),
         style::Print("> "),
         ResetColor,
-        style::Print(truncate_to_width(&format!("{query}_"), width.saturating_sub(2))),
+        style::Print(truncate_to_width(
+            &format!("{query}_"),
+            width.saturating_sub(2)
+        )),
         cursor::MoveToNextLine(1)
     )?;
 

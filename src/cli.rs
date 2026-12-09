@@ -558,9 +558,7 @@ impl Cli {
         ];
 
         for &(id, (h_en, h_zh), en, zh) in help_map {
-            cmd = cmd.mut_arg(id, |arg| {
-                arg.help(tr(en, zh)).help_heading(tr(h_en, h_zh))
-            });
+            cmd = cmd.mut_arg(id, |arg| arg.help(tr(en, zh)).help_heading(tr(h_en, h_zh)));
         }
 
         cmd
@@ -740,9 +738,15 @@ mod tests {
     fn test_completion_scripts_cover_all_cli_flags() {
         let scripts: &[(&str, &str)] = &[
             ("pwsh", include_str!("../scripts/completions/aichat-lg.ps1")),
-            ("bash", include_str!("../scripts/completions/aichat-lg.bash")),
+            (
+                "bash",
+                include_str!("../scripts/completions/aichat-lg.bash"),
+            ),
             ("zsh", include_str!("../scripts/completions/aichat-lg.zsh")),
-            ("fish", include_str!("../scripts/completions/aichat-lg.fish")),
+            (
+                "fish",
+                include_str!("../scripts/completions/aichat-lg.fish"),
+            ),
             ("nu", include_str!("../scripts/completions/aichat-lg.nu")),
         ];
         let cmd = Cli::localized_command();

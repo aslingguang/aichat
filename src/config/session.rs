@@ -172,7 +172,7 @@ impl Session {
         data["messages"] = json!(self.messages);
 
         let output = serde_yaml::to_string(&data)
-            .with_context(|| format!("Unable to show info about session '{}'", &self.name))?;
+            .with_context(|| format!("Unable to show info about session '{}'", self.name))?;
         Ok(output)
     }
 
@@ -554,7 +554,10 @@ impl Session {
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "{}",
-                    tr("No messages to undo in current session.", "当前会话没有可撤销的对话。")
+                    tr(
+                        "No messages to undo in current session.",
+                        "当前会话没有可撤销的对话。"
+                    )
                 )
             })?;
         let question = self.messages[idx].content.to_text();
@@ -572,7 +575,10 @@ impl Session {
         if msg_idx >= self.messages.len() || !self.messages[msg_idx].role.is_user() {
             bail!(
                 "{}",
-                tr("Invalid conversation turn selected.", "选择了无效的对话轮次。")
+                tr(
+                    "Invalid conversation turn selected.",
+                    "选择了无效的对话轮次。"
+                )
             );
         }
         let removed_turns = self.messages[msg_idx..]

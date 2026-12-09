@@ -67,7 +67,8 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if (!cli.complete.is_empty() || !cli.complete_list.is_empty()) && !Config::config_file().exists()
+    if (!cli.complete.is_empty() || !cli.complete_list.is_empty())
+        && !Config::config_file().exists()
     {
         let fallback = Config::default();
         handle_cli_completion(&fallback, &cli.complete, &cli.complete_list);
@@ -475,7 +476,13 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         }
         true => {
             if !*IS_STDOUT_TERMINAL {
-                bail!("{}", tr("No TTY for REPL", "当前环境没有交互终端 (TTY)，无法启动 REPL"))
+                bail!(
+                    "{}",
+                    tr(
+                        "No TTY for REPL",
+                        "当前环境没有交互终端 (TTY)，无法启动 REPL"
+                    )
+                )
             }
             start_interactive(&config).await
         }
@@ -565,7 +572,7 @@ async fn shell_execute(
 
             match answer_char {
                 'e' => {
-                    debug!("{} {:?}", shell.cmd, &[&shell.arg, &eval_str]);
+                    debug!("{} {:?}", shell.cmd, [&shell.arg, &eval_str]);
                     let code = run_command(&shell.cmd, &[&shell.arg, &eval_str], None)?;
                     if code == 0 && config.read().save_shell_history {
                         let _ = append_to_shell_history(&shell.name, &eval_str, code);
@@ -681,7 +688,10 @@ fn print_completions(shell: &str) -> Result<()> {
         _ => bail!(
             "{} '{shell}'. {}",
             tr("Unsupported shell", "不支持的 Shell 类型"),
-            tr("Supported: pwsh, bash, zsh, fish, nu", "支持：pwsh, bash, zsh, fish, nu")
+            tr(
+                "Supported: pwsh, bash, zsh, fish, nu",
+                "支持：pwsh, bash, zsh, fish, nu"
+            )
         ),
     };
     print!("{script}");

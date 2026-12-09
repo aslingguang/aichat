@@ -621,7 +621,11 @@ fn resolve_client_env(client_name: &str, field: &str) -> Option<String> {
     std::env::var(&env_name)
         .ok()
         .or_else(|| {
-            let normalized = format!("{}_{}", normalize_env_name(client_name), field.to_ascii_uppercase());
+            let normalized = format!(
+                "{}_{}",
+                normalize_env_name(client_name),
+                field.to_ascii_uppercase()
+            );
             std::env::var(&normalized).ok()
         })
         .filter(|v| !v.is_empty())
@@ -639,7 +643,13 @@ pub async fn fetch_models_for_client(
                 .or_else(|| {
                     OPENAI_COMPATIBLE_PROVIDERS
                         .into_iter()
-                        .find_map(|(p, base)| if p == name { Some(base.to_string()) } else { None })
+                        .find_map(|(p, base)| {
+                            if p == name {
+                                Some(base.to_string())
+                            } else {
+                                None
+                            }
+                        })
                 })
                 .ok_or_else(|| anyhow::anyhow!("Missing 'api_base' for client '{name}'"))?;
             let api_key = resolve_client_env(name, "api_key").or_else(|| c.api_key.clone());
@@ -808,10 +818,7 @@ pub async fn fetch_models_for_client(
             )
         }
         ClientConfig::Unknown => {
-            bail!(
-                "{}",
-                tr("Unknown client configuration", "未知的客户端配置")
-            )
+            bail!("{}", tr("Unknown client configuration", "未知的客户端配置"))
         }
     }
 }
@@ -865,10 +872,7 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
                 .prompt()?;
             }
             Err(err) => {
-                eprintln!(
-                    "✗ {}: {err}",
-                    tr("Fetch models failed", "获取模型列表失败")
-                );
+                eprintln!("✗ {}: {err}", tr("Fetch models failed", "获取模型列表失败"));
             }
         }
     }
@@ -898,8 +902,8 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
     let models: Vec<Value> = model_names
         .iter()
         .map(|v| {
-            let mut val = serde_json::to_value(infer_model_data(v))
-                .unwrap_or_else(|_| json!({ "name": v }));
+            let mut val =
+                serde_json::to_value(infer_model_data(v)).unwrap_or_else(|_| json!({ "name": v }));
             if val.get("type").and_then(|t| t.as_str()) == Some("chat") {
                 if let Some(obj) = val.as_object_mut() {
                     obj.remove("type");

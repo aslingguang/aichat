@@ -29,7 +29,7 @@ assignees: ''
 
 **Environment (please complete the following information):**
 - os version: [e.g. Ubuntu 20.04]
-- aichat-lg version: [e.g. 0.32.0]
+- aichat-lg version: [e.g. 0.33.0]
 - terminal version: [e.g. GNOME Terminal 3.44.0]
 
 **Additional context**
