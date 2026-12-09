@@ -284,7 +284,7 @@ impl Repl {
             println!(
                 "{} {} {}\n{}",
                 tr("Welcome to", "欢迎使用"),
-                env!("CARGO_CRATE_NAME"),
+                env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 tr(
                     r#"Type ".help" for commands, ".guide" for quick guide, ".config" for config center."#,

@@ -4,7 +4,7 @@ temperature: null                # Set default temperature parameter (0, 1)
 top_p: null                      # Set default top-p parameter, with a range of (0, 1) or (0, 2) depending on the model
 
 # ---- behavior ----
-dry_run: false                   # Echo the messages instead of calling the API; also prevents saving messages. env: AICHAT_DRY_RUN
+dry_run: false                   # Echo the messages instead of calling the API; also prevents saving messages. env: AICHAT_LG_DRY_RUN
 stream: true                     # Controls whether to use the stream-style API.
 save: true                       # Indicates whether to persist the message
 keybindings: emacs               # Choose keybinding style (emacs, vi)
@@ -37,7 +37,7 @@ summarize_prompt: 'Summarize the discussion briefly in 200 words or less to use 
 summary_prompt: 'This is a summary of the chat history as a recap: '
 
 # ---- RAG ----
-# See [RAG-Guide](https://github.com/aslingguang/aichat/wiki/RAG-Guide) for more details.
+# See [RAG-Guide](https://github.com/aslingguang/aichat-lg/wiki/RAG-Guide) for more details.
 rag_embedding_model: null        # Specifies the embedding model used for context retrieval
 rag_reranker_model: null         # Specifies the reranker model used for sorting retrieved documents
 rag_top_k: 5                     # Specifies the number of documents to retrieve for answering queries
@@ -74,21 +74,21 @@ document_loaders:
 
 # ---- appearance ----
 highlight: true                  # Controls syntax highlighting
-theme: null                      # Color theme: dark, light, or null to auto-detect the terminal color scheme. env: AICHAT_THEME
+theme: null                      # Color theme: dark, light, or null to auto-detect the terminal color scheme. env: AICHAT_LG_THEME
                                  # To override the built-in themes, put your own light.tmTheme / dark.tmTheme in the config dir
-# Custom REPL left/right prompts, see https://github.com/aslingguang/aichat/wiki/Custom-REPL-Prompt for more details
+# Custom REPL left/right prompts, see https://github.com/aslingguang/aichat-lg/wiki/Custom-REPL-Prompt for more details
 left_prompt:
   '{color.green}{?session {?agent {agent}>}{session}{?role /}}{!session {?agent {agent}>}}{role}{?rag @{rag}}{color.cyan}{?session )}{!session >}{color.reset} '
 right_prompt:
   '{color.purple}{?session {?consume_tokens {consume_tokens}({consume_percent}%)}{!consume_tokens {consume_tokens}}}{color.reset}'
 
 # ---- misc ----
-language: en                                # UI display language (en, zh, auto). env: AICHAT_LANGUAGE
+language: en                                # UI display language (en, zh, auto). env: AICHAT_LG_LANGUAGE
 serve_addr: 127.0.0.1:8000                  # Server listening address 
-user_agent: null                            # Set User-Agent HTTP header, use `auto` for aichat/<current-version>
+user_agent: null                            # Set User-Agent HTTP header, use `auto` for aichat-lg/<current-version>
 save_shell_history: true                    # Whether to save shell execution command to the history file
-# URL to sync model changes from, e.g., https://cdn.jsdelivr.net/gh/aslingguang/aichat@main/models.yaml
-sync_models_url: https://raw.githubusercontent.com/aslingguang/aichat/refs/heads/main/models.yaml
+# URL to sync model changes from, e.g., https://cdn.jsdelivr.net/gh/aslingguang/aichat-lg@main/models.yaml
+sync_models_url: https://raw.githubusercontent.com/aslingguang/aichat-lg/refs/heads/main/models.yaml
 
 # ---- clients ----
 clients:

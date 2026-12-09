@@ -194,7 +194,7 @@ pub fn multiline_text(input: &str) -> String {
 pub fn temp_file(prefix: &str, suffix: &str) -> PathBuf {
     env::temp_dir().join(format!(
         "{}-{}{prefix}{}{suffix}",
-        env!("CARGO_CRATE_NAME").to_lowercase(),
+        env!("CARGO_PKG_NAME").to_lowercase(),
         process::id(),
         uuid::Uuid::new_v4()
     ))

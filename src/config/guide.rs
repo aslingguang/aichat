@@ -107,8 +107,8 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
         key: "model",
         effect_en: "Sets the default provider:model used whenever `-m/--model` is omitted.",
         effect_zh: "未传入 `-m/--model` 时默认使用的 `供应商:模型`。",
-        recommend_en: "Pick your fastest daily driver via `aichat --set-default-model`.",
-        recommend_zh: "建议用 `aichat --set-default-model` 交互选择日常主力模型。",
+        recommend_en: "Pick your fastest daily driver via `aichat-lg --set-default-model`.",
+        recommend_zh: "建议用 `aichat-lg --set-default-model` 交互选择日常主力模型。",
         example: "openai:gpt-4o",
     },
     ConfigGuidance {
@@ -186,8 +186,8 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
     },
     ConfigGuidance {
         key: "save_shell_history",
-        effect_en: "Appends commands executed via `aichat -e` into your shell's history file for easy arrow-up recall.",
-        effect_zh: "通过 `aichat -e` 生成并执行的命令，执行成功后是否写入当前 Shell 的历史记录。",
+        effect_en: "Appends commands executed via `aichat-lg -e` into your shell's history file for easy arrow-up recall.",
+        effect_zh: "通过 `aichat-lg -e` 生成并执行的命令，执行成功后是否写入当前 Shell 的历史记录。",
         recommend_en: "`true` so you can re-run or tweak generated commands with Up Arrow later.",
         recommend_zh: "推荐 true，后续可直接在终端按方向键 ↑ 复用或微调执行过的命令。",
         example: "true",
@@ -236,7 +236,7 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
     // ---- Prelude ----
     ConfigGuidance {
         key: "repl_prelude",
-        effect_en: "Automatically activates a default role and/or session whenever you launch `aichat` in REPL mode.",
+        effect_en: "Automatically activates a default role and/or session whenever you launch `aichat-lg` in REPL mode.",
         effect_zh: "每次启动 REPL 模式时自动载入的默认角色或会话（如 `session:default`、`role:coder`、`default:coder`）。",
         recommend_en: "`session:default` if you want REPL to always remember context, or `null` for a fresh stateless start.",
         recommend_zh: "希望每次进 REPL 自动延续上下文推荐 `session:default`；喜欢每次全新开始则留 null。",
@@ -244,16 +244,16 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
     },
     ConfigGuidance {
         key: "cmd_prelude",
-        effect_en: "Automatically activates a default role and/or session for single-shot CMD queries (`aichat \"...\"`).",
-        effect_zh: "每次执行单次命令行提问（`aichat \"...\"`）时自动应用的默认角色或会话。",
+        effect_en: "Automatically activates a default role and/or session for single-shot CMD queries (`aichat-lg \"...\"`).",
+        effect_zh: "每次执行单次命令行提问（`aichat-lg \"...\"`）时自动应用的默认角色或会话。",
         recommend_en: "`null` (stateless & fast for one-off queries), or `role:<concise>` if you prefer brief terminal answers.",
         recommend_zh: "一般推荐 null 保持单次提问纯净高速；也可绑定自定义简答角色如 `role:concise`。",
         example: "role:concise",
     },
     ConfigGuidance {
         key: "agent_prelude",
-        effect_en: "Default session name opened automatically when entering an Agent (`aichat -a <name>`).",
-        effect_zh: "启动智能体（`aichat -a <名>`）时自动关联的默认会话名称。",
+        effect_en: "Default session name opened automatically when entering an Agent (`aichat-lg -a <name>`).",
+        effect_zh: "启动智能体（`aichat-lg -a <名>`）时自动关联的默认会话名称。",
         recommend_en: "`temp` for clean per-run agent sessions, or `default` to resume agent history automatically.",
         recommend_zh: "每次任务独立推荐 `temp`；希望智能体自动延续上次会话推荐 `default`。",
         example: "temp",
@@ -376,27 +376,27 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
     // ---- Misc ----
     ConfigGuidance {
         key: "serve_addr",
-        effect_en: "Default IP:port bound by `aichat --serve` when no address argument is passed.",
-        effect_zh: "运行 `aichat --serve` 且未指定地址时默认监听的 IP 与端口。",
+        effect_en: "Default IP:port bound by `aichat-lg --serve` when no address argument is passed.",
+        effect_zh: "运行 `aichat-lg --serve` 且未指定地址时默认监听的 IP 与端口。",
         recommend_en: "`127.0.0.1:8000` for local-only security; use `0.0.0.0:8000` only on trusted LANs.",
         recommend_zh: "本机使用推荐保持 `127.0.0.1:8000` 更安全；局域网共享时再设为 `0.0.0.0:8000`。",
         example: "127.0.0.1:8000",
     },
     ConfigGuidance {
         key: "user_agent",
-        effect_en: "Customizes the HTTP `User-Agent` header sent to LLM providers and remote URLs (`auto` = `aichat/<version>`).",
-        effect_zh: "自定义发送给模型 API 和网页抓取请求的 HTTP `User-Agent`（填 `auto` 表示 `aichat/<版本>`）。",
+        effect_en: "Customizes the HTTP `User-Agent` header sent to LLM providers and remote URLs (`auto` = `aichat-lg/<version>`).",
+        effect_zh: "自定义发送给模型 API 和网页抓取请求的 HTTP `User-Agent`（填 `auto` 表示 `aichat-lg/<版本>`）。",
         recommend_en: "`null` normally; set `auto` or a custom string if a proxy/gateway requires a specific User-Agent.",
         recommend_zh: "一般留 null 即可；遇到需要特定 UA 的中转站或防火墙时设为 `auto` 或自定义字符串。",
         example: "auto",
     },
     ConfigGuidance {
         key: "sync_models_url",
-        effect_en: "Remote `models.yaml` URL downloaded when running `aichat --sync-models` to refresh built-in model metadata.",
-        effect_zh: "运行 `aichat --sync-models` 时用于同步内置模型元数据（上下文长度、价格等）的远端 URL。",
+        effect_en: "Remote `models.yaml` URL downloaded when running `aichat-lg --sync-models` to refresh built-in model metadata.",
+        effect_zh: "运行 `aichat-lg --sync-models` 时用于同步内置模型元数据（上下文长度、价格等）的远端 URL。",
         recommend_en: "Keep `null` (official GitHub URL), or set a jsDelivr CDN mirror if GitHub raw is slow.",
         recommend_zh: "直连顺畅保持 null；国内若访问 GitHub raw 较慢，可替换为 jsDelivr 等镜像链接。",
-        example: "https://cdn.jsdelivr.net/gh/aslingguang/aichat@main/models.yaml",
+        example: "https://cdn.jsdelivr.net/gh/aslingguang/aichat-lg@main/models.yaml",
     },
     ConfigGuidance {
         key: "multi_level_completion",
@@ -454,9 +454,9 @@ fn kind_hint(spec: &ConfigSpec) -> String {
 
 fn format_example_cmd(spec: &ConfigSpec, guidance: &ConfigGuidance) -> String {
     if spec.kind == ConfigValueKind::Map {
-        format!("aichat --config set {} {}", spec.key, guidance.example)
+        format!("aichat-lg --config set {} {}", spec.key, guidance.example)
     } else {
-        format!("aichat --config set {} {}", spec.key, guidance.example)
+        format!("aichat-lg --config set {} {}", spec.key, guidance.example)
     }
 }
 
@@ -470,12 +470,12 @@ pub fn print_config_help(config: &Config, target: Option<&str>) -> Result<()> {
             println!(
                 "{}\n{}",
                 tr(
-                    "=== AIChat Complete Configuration Reference ===",
-                    "=== AIChat 完整配置项说明与推荐参考 ==="
+                    "=== aichat-lg Complete Configuration Reference ===",
+                    "=== aichat-lg 完整配置项说明与推荐参考 ==="
                 ),
                 tr(
-                    "Tip: Use `aichat --config` for interactive editing, or `aichat --config set <key> <value>`.",
-                    "提示：直接运行 `aichat --config` 进入交互配置中心，或用 `aichat --config set <键> <值>` 写入。"
+                    "Tip: Use `aichat-lg --config` for interactive editing, or `aichat-lg --config set <key> <value>`.",
+                    "提示：直接运行 `aichat-lg --config` 进入交互配置中心，或用 `aichat-lg --config set <键> <值>` 写入。"
                 )
             );
             for group in ConfigGroup::ALL {
@@ -502,8 +502,8 @@ pub fn print_config_help(config: &Config, target: Option<&str>) -> Result<()> {
                 tr("Available groups", "可用分组"),
                 group_ids.join(", "),
                 tr(
-                    "Run `aichat --config help` for overview, `aichat --config help all` for all keys, or `aichat --config list`.",
-                    "运行 `aichat --config help` 查看总览，`aichat --config help all` 查看全部说明，或 `aichat --config list` 查看当前值。"
+                    "Run `aichat-lg --config help` for overview, `aichat-lg --config help all` for all keys, or `aichat-lg --config list`.",
+                    "运行 `aichat-lg --config help` 查看总览，`aichat-lg --config help all` 查看全部说明，或 `aichat-lg --config list` 查看当前值。"
                 )
             )
         }
@@ -514,14 +514,14 @@ fn print_config_help_overview() {
     println!(
         "{}\n",
         tr(
-            "=== AIChat `--config` Usage & Recommendations ===",
-            "=== AIChat `--config` 使用说明与推荐配置 ==="
+            "=== aichat-lg `--config` Usage & Recommendations ===",
+            "=== aichat-lg `--config` 使用说明与推荐配置 ==="
         )
     );
     println!("{}", tr("1. Commands:", "1. 常用命令："));
     println!(
         "  {:<44} {}",
-        "aichat --config",
+        "aichat-lg --config",
         tr(
             "Open interactive config center (with live hints & presets)",
             "打开交互式配置中心（含效果说明、推荐值与一键预设）"
@@ -529,7 +529,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config help [group|key|all]",
+        "aichat-lg --config help [group|key|all]",
         tr(
             "Show usage, setting effects & recommended values",
             "查看配置用法、指定分组/配置项的效果与推荐设置"
@@ -537,7 +537,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config preset [name]",
+        "aichat-lg --config preset [name]",
         tr(
             "View or one-click apply a built-in or custom preset",
             "查看或一键应用内置/自定义推荐配置方案"
@@ -545,7 +545,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config save-preset [name]",
+        "aichat-lg --config save-preset [name]",
         tr(
             "Save current settings as a reusable custom preset",
             "将当前配置保存为可复用的自定义预设"
@@ -553,7 +553,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config delete-preset [name]",
+        "aichat-lg --config delete-preset [name]",
         tr(
             "Delete custom preset(s)",
             "删除已保存的自定义预设"
@@ -561,7 +561,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config list [group]",
+        "aichat-lg --config list [group]",
         tr(
             "List current values (marks [env: ...] overrides)",
             "列出当前生效的配置值（自动标出环境变量覆盖）"
@@ -569,7 +569,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config get <key>",
+        "aichat-lg --config get <key>",
         tr(
             "Read a single config key (supports map.subkey)",
             "查看单个配置项的值（Map 支持 <键>.<子键>）"
@@ -577,7 +577,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config set <key> <value>",
+        "aichat-lg --config set <key> <value>",
         tr(
             "Persist a setting to config.yaml (comments preserved)",
             "修改并持久化写入 config.yaml（保留注释）"
@@ -585,7 +585,7 @@ fn print_config_help_overview() {
     );
     println!(
         "  {:<44} {}",
-        "aichat --config unset <key>",
+        "aichat-lg --config unset <key>",
         tr(
             "Reset a setting back to default / null",
             "将配置项恢复默认值或设为 null"
@@ -603,8 +603,8 @@ fn print_config_help_overview() {
     println!(
         "\n{}",
         tr(
-            "2. Recommended Presets (`aichat --config preset <name>`):",
-            "2. 推荐配置方案（可直接执行 `aichat --config preset <方案名>` 一键应用）："
+            "2. Recommended Presets (`aichat-lg --config preset <name>`):",
+            "2. 推荐配置方案（可直接执行 `aichat-lg --config preset <方案名>` 一键应用）："
         )
     );
     for preset in CONFIG_PRESETS {
@@ -621,8 +621,8 @@ fn print_config_help_overview() {
     println!(
         "\n{}",
         tr(
-            "3. Config Groups (`aichat --config help <group>` or `<key>` for details):",
-            "3. 配置分组（执行 `aichat --config help <分组名>` 或 `<配置键>` 查看推荐与效果）："
+            "3. Config Groups (`aichat-lg --config help <group>` or `<key>` for details):",
+            "3. 配置分组（执行 `aichat-lg --config help <分组名>` 或 `<配置键>` 查看推荐与效果）："
         )
     );
     for group in ConfigGroup::ALL {
@@ -636,17 +636,17 @@ fn print_config_help_overview() {
     }
 
     println!("\n{}", tr("4. Quick Examples:", "4. 快捷示例："));
-    println!("  aichat --config help llm                 # {}", tr("View LLM settings, effects & recommendations", "查看 LLM 分组参数效果与推荐"));
-    println!("  aichat --config help temperature         # {}", tr("View detail card for `temperature`", "查看 temperature 单项详细说明"));
-    println!("  aichat --config help all                 # {}", tr("Print complete reference of all 36 keys", "打印全部 36 项配置完整手册"));
-    println!("  aichat --config preset daily             # {}", tr("Apply daily terminal recommended settings", "一键应用日常终端推荐配置"));
-    println!("  aichat --config set wrap auto            # {}", tr("Enable auto line wrapping", "开启终端宽度自适应换行"));
-    println!("  aichat --config set document_loaders.pdf 'pdftotext $1 -'");
+    println!("  aichat-lg --config help llm                 # {}", tr("View LLM settings, effects & recommendations", "查看 LLM 分组参数效果与推荐"));
+    println!("  aichat-lg --config help temperature         # {}", tr("View detail card for `temperature`", "查看 temperature 单项详细说明"));
+    println!("  aichat-lg --config help all                 # {}", tr("Print complete reference of all config keys", "打印全部配置项完整手册"));
+    println!("  aichat-lg --config preset daily             # {}", tr("Apply daily terminal recommended settings", "一键应用日常终端推荐配置"));
+    println!("  aichat-lg --config set wrap auto            # {}", tr("Enable auto line wrapping", "开启终端宽度自适应换行"));
+    println!("  aichat-lg --config set document_loaders.pdf 'pdftotext $1 -'");
     println!(
         "\n{}",
         tr(
-            "Need a full zero-doc walkthrough (providers, models, REPL, workflows)? Run `aichat --guide`.",
-            "想不查文档直接上手全部功能（供应商、模型、REPL、工作流）？运行 `aichat --guide`。"
+            "Need a full zero-doc walkthrough (providers, models, REPL, workflows)? Run `aichat-lg --guide`.",
+            "想不查文档直接上手全部功能（供应商、模型、REPL、工作流）？运行 `aichat-lg --guide`。"
         )
     );
 }
@@ -714,7 +714,7 @@ fn print_config_key_help(config: &Config, spec: &ConfigSpec) {
         }
     }
     println!(
-        "  {:<14} aichat --config unset {}",
+        "  {:<14} aichat-lg --config unset {}",
         tr("Reset:", "恢复默认："),
         spec.key
     );
@@ -867,8 +867,8 @@ pub fn apply_config_preset(config: &GlobalConfig, preset_arg: Option<&str>) -> R
                 println!(
                     "{}\n",
                     tr(
-                        "Available presets (apply with `aichat --config preset <name>`):",
-                        "可用的配置预设方案（执行 `aichat --config preset <方案名>` 一键应用）："
+                        "Available presets (apply with `aichat-lg --config preset <name>`):",
+                        "可用的配置预设方案（执行 `aichat-lg --config preset <方案名>` 一键应用）："
                     )
                 );
                 for p in &all_presets {
@@ -998,8 +998,8 @@ pub fn save_current_as_preset(
                 bail!(
                     "{}",
                     tr(
-                        "Saving preset without a name requires a TTY. Pass `aichat --config save-preset <NAME>`.",
-                        "非交互环境请指定预设名称：`aichat --config save-preset <方案名>`。"
+                        "Saving preset without a name requires a TTY. Pass `aichat-lg --config save-preset <NAME>`.",
+                        "非交互环境请指定预设名称：`aichat-lg --config save-preset <方案名>`。"
                     )
                 );
             }
@@ -1172,7 +1172,7 @@ pub fn save_current_as_preset(
         preset_path.display()
     );
     println!(
-        "  {}: aichat --config preset {name}",
+        "  {}: aichat-lg --config preset {name}",
         tr("Apply anytime with", "随时一键应用")
     );
     Ok(())
@@ -1267,8 +1267,8 @@ pub fn delete_config_preset(preset_arg: Option<&str>) -> Result<()> {
                 bail!(
                     "{}",
                     tr(
-                        "Interactive preset deletion requires a TTY. Pass `aichat --config delete-preset <NAME>`.",
-                        "交互式删除预设需要终端 TTY，请使用 `aichat --config delete-preset <方案名>`。"
+                        "Interactive preset deletion requires a TTY. Pass `aichat-lg --config delete-preset <NAME>`.",
+                        "交互式删除预设需要终端 TTY，请使用 `aichat-lg --config delete-preset <方案名>`。"
                     )
                 );
             }
@@ -1361,23 +1361,23 @@ fn print_guide_overview() {
     println!(
         "{}\n",
         tr(
-            "=== AIChat Built-in Guide (No External Docs Needed) ===",
-            "=== AIChat 内置速查指南（免查文档快速上手） ==="
+            "=== aichat-lg Built-in Guide (No External Docs Needed) ===",
+            "=== aichat-lg 内置速查指南（免查文档快速上手） ==="
         )
     );
     println!("{}", tr("1. First-Time Setup:", "1. 首次使用 3 步上手："));
-    println!("  aichat --add-provider           # {}", tr("Add API provider & auto-fetch models", "交互式添加模型供应商并自动拉取模型"));
-    println!("  aichat --set-default-model      # {}", tr("Pick & save your default chat model", "模糊选择并保存默认对话模型"));
-    println!("  aichat --config preset daily    # {}", tr("Apply recommended terminal settings", "一键应用日常终端推荐配置"));
-    println!("  aichat --set-language zh        # {}", tr("Persist UI language (en / zh / auto)", "持久化设置界面语言（en / zh / auto）"));
+    println!("  aichat-lg --add-provider           # {}", tr("Add API provider & auto-fetch models", "交互式添加模型供应商并自动拉取模型"));
+    println!("  aichat-lg --set-default-model      # {}", tr("Pick & save your default chat model", "模糊选择并保存默认对话模型"));
+    println!("  aichat-lg --config preset daily    # {}", tr("Apply recommended terminal settings", "一键应用日常终端推荐配置"));
+    println!("  aichat-lg --set-language zh        # {}", tr("Persist UI language (en / zh / auto)", "持久化设置界面语言（en / zh / auto）"));
 
     println!("\n{}", tr("2. Everyday Usage:", "2. 日常高频用法："));
-    println!("  aichat                          # {}", tr("Enter interactive Chat-REPL", "进入交互式 Chat-REPL 对话"));
-    println!("  aichat \"explain rust lifetimes\" # {}", tr("Single-shot CMD query", "单次命令行问答"));
-    println!("  git diff | aichat \"review\"      # {}", tr("Pipe stdin directly into LLM", "通过标准输入管道直接提问"));
-    println!("  aichat -f src/ -- \"summarize\"   # {}", tr("Attach files, dirs, URLs, or `cmd`", "附加文件、目录、URL 或命令输出"));
-    println!("  aichat -e \"find >100MB files\"   # {}", tr("Shell assistant (execute/revise/explain/copy)", "自然语言生成终端命令（可执行/修改/解释/复制）"));
-    println!("  aichat -c \"python quicksort\"    # {}", tr("Output pure code only", "仅输出纯代码块"));
+    println!("  aichat-lg                          # {}", tr("Enter interactive Chat-REPL", "进入交互式 Chat-REPL 对话"));
+    println!("  aichat-lg \"explain rust lifetimes\" # {}", tr("Single-shot CMD query", "单次命令行问答"));
+    println!("  git diff | aichat-lg \"review\"      # {}", tr("Pipe stdin directly into LLM", "通过标准输入管道直接提问"));
+    println!("  aichat-lg -f src/ -- \"summarize\"   # {}", tr("Attach files, dirs, URLs, or `cmd`", "附加文件、目录、URL 或命令输出"));
+    println!("  aichat-lg -e \"find >100MB files\"   # {}", tr("Shell assistant (execute/revise/explain/copy)", "自然语言生成终端命令（可执行/修改/解释/复制）"));
+    println!("  aichat-lg -c \"python quicksort\"    # {}", tr("Output pure code only", "仅输出纯代码块"));
 
     println!("\n{}", tr("3. Zero-Memorization Interactive Pickers:", "3. 省心技巧：省略参数即可模糊选择："));
     println!(
@@ -1387,19 +1387,19 @@ fn print_guide_overview() {
             "以下参数不填具体值时，会自动打开内置模糊选择器（支持实时搜索与内容预览）："
         )
     );
-    println!("  aichat -m                       # {}", tr("Fuzzy-pick a model for this run", "模糊选择本次使用的模型"));
-    println!("  aichat -s                       # {}", tr("Fuzzy-pick a saved session (search name & content)", "模糊选择历史会话（支持按名称/内容搜索与预览）"));
-    println!("  aichat --ts                     # {}", tr("Start a temporary session", "快速开启临时会话"));
-    println!("  aichat --config                 # {}", tr("Open interactive config center", "打开交互式配置中心"));
+    println!("  aichat-lg -m                       # {}", tr("Fuzzy-pick a model for this run", "模糊选择本次使用的模型"));
+    println!("  aichat-lg -s                       # {}", tr("Fuzzy-pick a saved session (search name & content)", "模糊选择历史会话（支持按名称/内容搜索与预览）"));
+    println!("  aichat-lg --ts                     # {}", tr("Start a temporary session", "快速开启临时会话"));
+    println!("  aichat-lg --config                 # {}", tr("Open interactive config center", "打开交互式配置中心"));
 
-    println!("\n{}", tr("4. Deep-Dive Topics (`aichat --guide <topic>`):", "4. 专题指南（按需查看详情）："));
-    println!("  aichat --guide quickstart       # {}", tr("Setup, shell completions & first steps", "初始化、Shell 补全与基础用法"));
-    println!("  aichat --guide providers        # {}", tr("Manage providers, live model sync & model metadata", "供应商管理、模型同步与单模型能力微调"));
-    println!("  aichat --guide config           # {}", tr("`--config` commands, presets & recommendations", "`--config` 命令、推荐预设与分组总览"));
-    println!("  aichat --guide repl             # {}", tr("REPL dot-commands, hotkeys, .undo/.rewind & .set --save", "REPL 点命令、快捷键、回退与持久化设置"));
-    println!("  aichat --guide workflows        # {}", tr("Roles, sessions, RAG, macros, agents & local server", "角色、会话、RAG、宏、智能体与本地 API 服务"));
-    println!("  aichat --guide all              # {}", tr("Print all guide sections at once", "一次性打印全部指南内容"));
-    println!("  aichat --config help <key|grp>  # {}", tr("Inspect effect & recommendation for any config key", "查看任意配置项或分组的效果与推荐值"));
+    println!("\n{}", tr("4. Deep-Dive Topics (`aichat-lg --guide <topic>`):", "4. 专题指南（按需查看详情）："));
+    println!("  aichat-lg --guide quickstart       # {}", tr("Setup, shell completions & first steps", "初始化、Shell 补全与基础用法"));
+    println!("  aichat-lg --guide providers        # {}", tr("Manage providers, live model sync & model metadata", "供应商管理、模型同步与单模型能力微调"));
+    println!("  aichat-lg --guide config           # {}", tr("`--config` commands, presets & recommendations", "`--config` 命令、推荐预设与分组总览"));
+    println!("  aichat-lg --guide repl             # {}", tr("REPL dot-commands, hotkeys, .undo/.rewind & .set --save", "REPL 点命令、快捷键、回退与持久化设置"));
+    println!("  aichat-lg --guide workflows        # {}", tr("Roles, sessions, RAG, macros, agents & local server", "角色、会话、RAG、宏、智能体与本地 API 服务"));
+    println!("  aichat-lg --guide all              # {}", tr("Print all guide sections at once", "一次性打印全部指南内容"));
+    println!("  aichat-lg --config help <key|grp>  # {}", tr("Inspect effect & recommendation for any config key", "查看任意配置项或分组的效果与推荐值"));
 }
 
 fn print_guide_quickstart() {
@@ -1408,18 +1408,18 @@ fn print_guide_quickstart() {
         tr("=== Quick Start & Shell Setup ===", "=== 快速开始与 Shell 集成 ===")
     );
     println!("  1) {}", tr("Add a provider (OpenAI, Claude, Gemini, Ollama, LM Studio, DeepSeek, etc.):", "添加模型供应商（支持 OpenAI、Claude、Gemini、Ollama、LM Studio、DeepSeek 等）："));
-    println!("     aichat --add-provider");
+    println!("     aichat-lg --add-provider");
     println!("  2) {}", tr("Choose your default model:", "设置默认模型："));
-    println!("     aichat --set-default-model");
+    println!("     aichat-lg --set-default-model");
     println!("  3) {}", tr("Apply a curated config preset or open interactive config center:", "一键应用推荐配置，或打开交互式配置中心微调："));
-    println!("     aichat --config preset daily");
-    println!("     aichat --config");
+    println!("     aichat-lg --config preset daily");
+    println!("     aichat-lg --config");
     println!("  4) {}", tr("Enable Tab completion (PowerShell & Zsh also trigger the fuzzy picker on Tab!):", "开启 Shell 自动补全（PowerShell 与 Zsh 按 Tab 可直接唤起模糊选择器）："));
-    println!("     aichat --completions pwsh       # PowerShell");
-    println!("     aichat --completions bash       # Bash");
-    println!("     aichat --completions zsh        # Zsh");
-    println!("     aichat --completions fish       # Fish");
-    println!("     aichat --completions nu         # Nushell");
+    println!("     aichat-lg --completions pwsh       # PowerShell");
+    println!("     aichat-lg --completions bash       # Bash");
+    println!("     aichat-lg --completions zsh        # Zsh");
+    println!("     aichat-lg --completions fish       # Fish");
+    println!("     aichat-lg --completions nu         # Nushell");
 }
 
 fn print_guide_providers() {
@@ -1430,16 +1430,16 @@ fn print_guide_providers() {
             "=== 供应商与模型管理（免手改 config.yaml） ==="
         )
     );
-    println!("  aichat --add-provider [TYPE]        # {}", tr("Add provider & pull live models", "添加新供应商并自动拉取可用模型"));
-    println!("  aichat --update-provider [NAME]     # {}", tr("Edit API base/key, proxy, timeout, org/region", "修改地址、密钥、代理、超时及平台专属字段"));
-    println!("  aichat --delete-provider [NAME]     # {}", tr("Delete provider(s) with confirmation", "交互多选删除供应商（带二次确认）"));
-    println!("  aichat --list-providers             # {}", tr("List configured provider names", "列出所有已配置供应商"));
-    println!("  aichat --update-models [PROVIDER]   # {}", tr("Fetch & merge live models (keeps custom metadata)", "拉取并智能合并远端模型（保留自定义元数据）"));
-    println!("  aichat --update-all-models          # {}", tr("Refresh models across all configured providers", "批量拉取更新所有供应商模型"));
-    println!("  aichat --update-model [MODEL]       # {}", tr("Tune context window, vision, function calling, type", "微调单个模型的上下文长度、视觉、工具调用、类型"));
-    println!("  aichat --delete-model [MODEL]       # {}", tr("Delete configured model(s)", "删除不再需要的模型"));
-    println!("  aichat --set-default-model [MODEL]  # {}", tr("Persist default chat model", "设置并保存默认对话模型"));
-    println!("  aichat --sync-models                # {}", tr("Refresh built-in cloud model metadata from models.yaml", "从远端同步内置模型元数据"));
+    println!("  aichat-lg --add-provider [TYPE]        # {}", tr("Add provider & pull live models", "添加新供应商并自动拉取可用模型"));
+    println!("  aichat-lg --update-provider [NAME]     # {}", tr("Edit API base/key, proxy, timeout, org/region", "修改地址、密钥、代理、超时及平台专属字段"));
+    println!("  aichat-lg --delete-provider [NAME]     # {}", tr("Delete provider(s) with confirmation", "交互多选删除供应商（带二次确认）"));
+    println!("  aichat-lg --list-providers             # {}", tr("List configured provider names", "列出所有已配置供应商"));
+    println!("  aichat-lg --update-models [PROVIDER]   # {}", tr("Fetch & merge live models (keeps custom metadata)", "拉取并智能合并远端模型（保留自定义元数据）"));
+    println!("  aichat-lg --update-all-models          # {}", tr("Refresh models across all configured providers", "批量拉取更新所有供应商模型"));
+    println!("  aichat-lg --update-model [MODEL]       # {}", tr("Tune context window, vision, function calling, type", "微调单个模型的上下文长度、视觉、工具调用、类型"));
+    println!("  aichat-lg --delete-model [MODEL]       # {}", tr("Delete configured model(s)", "删除不再需要的模型"));
+    println!("  aichat-lg --set-default-model [MODEL]  # {}", tr("Persist default chat model", "设置并保存默认对话模型"));
+    println!("  aichat-lg --sync-models                # {}", tr("Refresh built-in cloud model metadata from models.yaml", "从远端同步内置模型元数据"));
     println!(
         "\n  {}",
         tr(
@@ -1486,26 +1486,26 @@ fn print_guide_workflows() {
         )
     );
     println!("  {}", tr("Roles (reusable prompts + optional model/temperature/tools):", "角色（可复用提示词 + 可选专属模型/温度/工具）："));
-    println!("    aichat --add-role [ROLE] [TEXT]     # {}", tr("Interactive wizard (0 args) or quick CLI create (2 args)", "无参进入交互向导，或双参命令行快速创建"));
-    println!("    aichat --update-role [ROLE]         # {}", tr("Rename, edit prompt or edit role metadata", "改名、改提示词或修改模型/温度等元数据"));
-    println!("    aichat -r [ROLE] \"...\"              # {}", tr("Run with a role", "使用指定角色提问"));
+    println!("    aichat-lg --add-role [ROLE] [TEXT]     # {}", tr("Interactive wizard (0 args) or quick CLI create (2 args)", "无参进入交互向导，或双参命令行快速创建"));
+    println!("    aichat-lg --update-role [ROLE]         # {}", tr("Rename, edit prompt or edit role metadata", "改名、改提示词或修改模型/温度等元数据"));
+    println!("    aichat-lg -r [ROLE] \"...\"              # {}", tr("Run with a role", "使用指定角色提问"));
 
     println!("\n  {}", tr("Sessions (multi-turn context):", "会话（多轮上下文管理）："));
-    println!("    aichat -s [NAME]                    # {}", tr("Join/create session (fuzzy search name & content if omitted)", "进入或新建会话（省略则按名称/内容模糊搜索）"));
-    println!("    aichat --update-session [NAME]      # {}", tr("Rename session or switch its bound model via picker", "重命名会话或模糊切换其绑定模型"));
+    println!("    aichat-lg -s [NAME]                    # {}", tr("Join/create session (fuzzy search name & content if omitted)", "进入或新建会话（省略则按名称/内容模糊搜索）"));
+    println!("    aichat-lg --update-session [NAME]      # {}", tr("Rename session or switch its bound model via picker", "重命名会话或模糊切换其绑定模型"));
 
     println!("\n  {}", tr("RAG (chat with local docs & web pages):", "RAG 知识库（基于本地文档/网页问答）："));
-    println!("    aichat --config help rag            # {}", tr("See recommended embedding/reranker/chunk settings", "查看 Embedding/Reranker/分块推荐配置"));
-    println!("    aichat --rag [NAME]                 # {}", tr("Start or query a RAG knowledge base", "进入或查询 RAG 知识库"));
-    println!("    aichat --rag <NAME> --rebuild-rag   # {}", tr("Re-index changed documents", "文档变动后重建索引"));
+    println!("    aichat-lg --config help rag            # {}", tr("See recommended embedding/reranker/chunk settings", "查看 Embedding/Reranker/分块推荐配置"));
+    println!("    aichat-lg --rag [NAME]                 # {}", tr("Start or query a RAG knowledge base", "进入或查询 RAG 知识库"));
+    println!("    aichat-lg --rag <NAME> --rebuild-rag   # {}", tr("Re-index changed documents", "文档变动后重建索引"));
 
     println!("\n  {}", tr("Macros & Agents:", "宏与智能体："));
-    println!("    aichat --add-macro / --update-macro # {}", tr("Create or edit reusable multi-step REPL macros", "向导式创建或编辑多步骤 REPL 宏"));
-    println!("    aichat -a [AGENT]                   # {}", tr("Launch an AI Agent", "启动 AI 智能体"));
-    println!("    aichat --update-agent-config [NAME] # {}", tr("Configure agent model, tools, prelude & variables", "交互编辑智能体模型、工具、默认会话与变量"));
+    println!("    aichat-lg --add-macro / --update-macro # {}", tr("Create or edit reusable multi-step REPL macros", "向导式创建或编辑多步骤 REPL 宏"));
+    println!("    aichat-lg -a [AGENT]                   # {}", tr("Launch an AI Agent", "启动 AI 智能体"));
+    println!("    aichat-lg --update-agent-config [NAME] # {}", tr("Configure agent model, tools, prelude & variables", "交互编辑智能体模型、工具、默认会话与变量"));
 
     println!("\n  {}", tr("Local OpenAI-Compatible API Server & Web UI:", "内置 OpenAI 兼容 API 服务与 Web 界面："));
-    println!("    aichat --serve [ADDR]               # {}", tr("Serves /v1/chat/completions, /playground & /arena", "启动本地 API、Playground 与模型对比 Arena"));
+    println!("    aichat-lg --serve [ADDR]               # {}", tr("Serves /v1/chat/completions, /playground & /arena", "启动本地 API、Playground 与模型对比 Arena"));
 }
 
 #[cfg(test)]
@@ -1577,12 +1577,13 @@ mod tests {
     #[test]
     fn test_custom_preset_save_and_delete_roundtrip() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "aichat-preset-test-{}",
+            "aichat-lg-preset-test-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let prev_dir = env::var("AICHAT_CONFIG_DIR").ok();
-        env::set_var("AICHAT_CONFIG_DIR", &tmp_dir);
+        let env_key = get_env_name("config_dir");
+        let prev_dir = env::var(&env_key).ok();
+        env::set_var(&env_key, &tmp_dir);
 
         let mut cfg_val = Config::default();
         cfg_val.temperature = Some(0.35);
@@ -1608,8 +1609,8 @@ mod tests {
         assert!(!list_all_presets().iter().any(|p| p.id == "my-custom"));
 
         match prev_dir {
-            Some(v) => env::set_var("AICHAT_CONFIG_DIR", v),
-            None => env::remove_var("AICHAT_CONFIG_DIR"),
+            Some(v) => env::set_var(&env_key, v),
+            None => env::remove_var(&env_key),
         }
         let _ = remove_dir_all(&tmp_dir);
     }

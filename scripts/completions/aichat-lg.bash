@@ -1,4 +1,4 @@
-_aichat() {
+_aichat_lg() {
     local cur prev words cword i opts cmd
     COMPREPLY=()
 
@@ -8,7 +8,7 @@ _aichat() {
     do
         case "${cmd},${i}" in
             ",$1")
-                cmd="aichat"
+                cmd="aichat-lg"
                 ;;
             *)
                 ;;
@@ -16,7 +16,7 @@ _aichat() {
     done
 
     case "${cmd}" in
-        aichat)
+        aichat-lg)
             opts="-m -r -s -a -e -c -f -S -h -V --model --set-default-model --update-models --update-all-models --update-model --delete-model --sync-models --list-models --add-provider --update-provider --delete-provider --list-providers --session --temp-session --ts --empty-session --save-session --update-session --delete-session --list-sessions --role --add-role --update-role --delete-role --list-roles --agent --agent-variable --update-agent-config --delete-agent-data --list-agents --rag --rebuild-rag --delete-rag --list-rags --macro --add-macro --update-macro --delete-macro --list-macros --config --guide --doctor --language --set-language --completions --prompt --file --execute --code --no-stream --dry-run --info --serve --help --version"
             if [[ ${cur} == -* || ${cword} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -116,7 +116,7 @@ _aichat() {
 }
 
 if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
-    complete -F _aichat -o nosort -o bashdefault -o default aichat
+    complete -F _aichat_lg -o nosort -o bashdefault -o default aichat-lg
 else
-    complete -F _aichat -o bashdefault -o default aichat
+    complete -F _aichat_lg -o bashdefault -o default aichat-lg
 fi

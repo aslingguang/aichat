@@ -645,7 +645,7 @@ mod tests {
 
         let matches = Cli::localized_command()
             .try_get_matches_from([
-                "aichat",
+                "aichat-lg",
                 "--model",
                 "--session",
                 "--ts",
@@ -674,7 +674,7 @@ mod tests {
         );
 
         let cfg_matches = Cli::localized_command()
-            .try_get_matches_from(["aichat", "--config", "set", "theme", "dark"])
+            .try_get_matches_from(["aichat-lg", "--config", "set", "theme", "dark"])
             .unwrap();
         let cfg_cli = Cli::from_arg_matches(&cfg_matches).unwrap();
         assert_eq!(
@@ -684,7 +684,7 @@ mod tests {
 
         let empty_cfg = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--config"])
+                .try_get_matches_from(["aichat-lg", "--config"])
                 .unwrap(),
         )
         .unwrap();
@@ -692,7 +692,7 @@ mod tests {
 
         let role_interactive = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--add-role"])
+                .try_get_matches_from(["aichat-lg", "--add-role"])
                 .unwrap(),
         )
         .unwrap();
@@ -700,7 +700,7 @@ mod tests {
 
         let guide_cli = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--guide", "config"])
+                .try_get_matches_from(["aichat-lg", "--guide", "config"])
                 .unwrap(),
         )
         .unwrap();
@@ -708,7 +708,7 @@ mod tests {
 
         let cfg_help = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--config", "help", "temperature"])
+                .try_get_matches_from(["aichat-lg", "--config", "help", "temperature"])
                 .unwrap(),
         )
         .unwrap();
@@ -719,7 +719,7 @@ mod tests {
 
         let doctor_cli = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--doctor"])
+                .try_get_matches_from(["aichat-lg", "--doctor"])
                 .unwrap(),
         )
         .unwrap();
@@ -727,7 +727,7 @@ mod tests {
 
         let comp_cli = Cli::from_arg_matches(
             &Cli::localized_command()
-                .try_get_matches_from(["aichat", "--complete", "", "--config", "help"])
+                .try_get_matches_from(["aichat-lg", "--complete", "", "--config", "help"])
                 .unwrap(),
         )
         .unwrap();
@@ -739,11 +739,11 @@ mod tests {
     #[test]
     fn test_completion_scripts_cover_all_cli_flags() {
         let scripts: &[(&str, &str)] = &[
-            ("pwsh", include_str!("../scripts/completions/aichat.ps1")),
-            ("bash", include_str!("../scripts/completions/aichat.bash")),
-            ("zsh", include_str!("../scripts/completions/aichat.zsh")),
-            ("fish", include_str!("../scripts/completions/aichat.fish")),
-            ("nu", include_str!("../scripts/completions/aichat.nu")),
+            ("pwsh", include_str!("../scripts/completions/aichat-lg.ps1")),
+            ("bash", include_str!("../scripts/completions/aichat-lg.bash")),
+            ("zsh", include_str!("../scripts/completions/aichat-lg.zsh")),
+            ("fish", include_str!("../scripts/completions/aichat-lg.fish")),
+            ("nu", include_str!("../scripts/completions/aichat-lg.nu")),
         ];
         let cmd = Cli::localized_command();
         for arg in cmd.get_arguments() {

@@ -673,11 +673,11 @@ fn handle_cli_completion(config: &Config, complete_args: &[String], complete_lis
 
 fn print_completions(shell: &str) -> Result<()> {
     let script = match shell.to_ascii_lowercase().as_str() {
-        "pwsh" | "powershell" => include_str!("../scripts/completions/aichat.ps1"),
-        "bash" => include_str!("../scripts/completions/aichat.bash"),
-        "zsh" => include_str!("../scripts/completions/aichat.zsh"),
-        "fish" => include_str!("../scripts/completions/aichat.fish"),
-        "nu" | "nushell" => include_str!("../scripts/completions/aichat.nu"),
+        "pwsh" | "powershell" => include_str!("../scripts/completions/aichat-lg.ps1"),
+        "bash" => include_str!("../scripts/completions/aichat-lg.bash"),
+        "zsh" => include_str!("../scripts/completions/aichat-lg.zsh"),
+        "fish" => include_str!("../scripts/completions/aichat-lg.fish"),
+        "nu" | "nushell" => include_str!("../scripts/completions/aichat-lg.nu"),
         _ => bail!(
             "{} '{shell}'. {}",
             tr("Unsupported shell", "不支持的 Shell 类型"),

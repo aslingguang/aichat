@@ -463,8 +463,8 @@ pub const CONFIG_SPECS: &[ConfigSpec] = &[
         group: ConfigGroup::Misc,
         kind: ConfigValueKind::String,
         nullable: true,
-        desc_en: "Custom HTTP User-Agent header (use 'auto' for aichat/<version>)",
-        desc_zh: "自定义 HTTP User-Agent（填 auto 表示 aichat/<版本>）",
+        desc_en: "Custom HTTP User-Agent header (use 'auto' for aichat-lg/<version>)",
+        desc_zh: "自定义 HTTP User-Agent（填 auto 表示 aichat-lg/<版本>）",
         runtime_supported: true,
         rebuild_editor: false,
     },
@@ -700,8 +700,8 @@ impl Config {
                     bail!(
                         "{}",
                         tr(
-                            "Usage: aichat --config get <key>",
-                            "用法：aichat --config get <配置键>"
+                            "Usage: aichat-lg --config get <key>",
+                            "用法：aichat-lg --config get <配置键>"
                         )
                     );
                 };
@@ -712,8 +712,8 @@ impl Config {
                     bail!(
                         "{}",
                         tr(
-                            "Usage: aichat --config set <key> <value> (or: set <map_key> <entry_key> <value>)",
-                            "用法：aichat --config set <配置键> <值>（Map 项支持：set <map键> <子键> <值>）"
+                            "Usage: aichat-lg --config set <key> <value> (or: set <map_key> <entry_key> <value>)",
+                            "用法：aichat-lg --config set <配置键> <值>（Map 项支持：set <map键> <子键> <值>）"
                         )
                     );
                 }
@@ -728,8 +728,8 @@ impl Config {
                             bail!(
                                 "{}",
                                 tr(
-                                    "Usage: aichat --config set <mapping_tools|document_loaders> <entry_key> <value>",
-                                    "用法：aichat --config set <mapping_tools|document_loaders> <子键> <值>"
+                                    "Usage: aichat-lg --config set <mapping_tools|document_loaders> <entry_key> <value>",
+                                    "用法：aichat-lg --config set <mapping_tools|document_loaders> <子键> <值>"
                                 )
                             );
                         }
@@ -747,8 +747,8 @@ impl Config {
                     bail!(
                         "{}",
                         tr(
-                            "Usage: aichat --config unset <key> [entry_key]",
-                            "用法：aichat --config unset <配置键> [子键]"
+                            "Usage: aichat-lg --config unset <key> [entry_key]",
+                            "用法：aichat-lg --config unset <配置键> [子键]"
                         )
                     );
                 };
@@ -761,8 +761,8 @@ impl Config {
                             bail!(
                                 "{}",
                                 tr(
-                                    "Specify an entry key to remove: aichat --config unset <map_key> <entry_key>",
-                                    "请指定要移除的条目键名：aichat --config unset <map键> <子键>"
+                                    "Specify an entry key to remove: aichat-lg --config unset <map_key> <entry_key>",
+                                    "请指定要移除的条目键名：aichat-lg --config unset <map键> <子键>"
                                 )
                             );
                         };
@@ -904,8 +904,8 @@ impl Config {
                 bail!(
                     "{}",
                     tr(
-                        "`max_output_tokens` is a per-model setting. Use `aichat --update-model` to persist it.",
-                        "`max_output_tokens` 属于模型级属性，请使用 `aichat --update-model` 持久化修改。"
+                        "`max_output_tokens` is a per-model setting. Use `aichat-lg --update-model` to persist it.",
+                        "`max_output_tokens` 属于模型级属性，请使用 `aichat-lg --update-model` 持久化修改。"
                     )
                 );
             }

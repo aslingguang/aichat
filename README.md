@@ -1,40 +1,59 @@
-# AIChat: All-in-one LLM CLI Tool
+# aichat-lg: All-in-one LLM CLI Tool
 
-[![CI](https://github.com/aslingguang/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/aslingguang/aichat/actions/workflows/ci.yaml)
-[![Crates](https://img.shields.io/crates/v/aichat.svg)](https://crates.io/crates/aichat)
+[![CI](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml/badge.svg)](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml)
+[![Crates](https://img.shields.io/crates/v/aichat-lg.svg)](https://crates.io/crates/aichat-lg)
 [![Discord](https://img.shields.io/discord/1226737085453701222?label=Discord)](https://discord.gg/mr3ZZUB9hG)
 
 **English** | [简体中文](./README.zh-CN.md)
 
-AIChat is an all-in-one LLM CLI tool featuring Shell Assistant, CMD & REPL Mode, RAG, AI Tools & Agents, and more.
+`aichat-lg` is an enhanced all-in-one LLM CLI tool featuring Shell Assistant, CMD & REPL Mode, RAG, AI Tools & Agents, Interactive Configuration Center, Progressive Multi-Level Tab Completion, and more.
+
+> **Fork Notice:** This project is forked from [sigoden/aichat](https://github.com/sigoden/aichat). It uses an independent package/binary name (`aichat-lg`), config directory (`~/.config/aichat-lg`), and environment variable prefix (`AICHAT_LG_*`), so it can coexist cleanly with upstream `aichat` or be installed directly via Cargo.
+
+## Key Improvements over Upstream `aichat`
+
+Compared to [sigoden/aichat](https://github.com/sigoden/aichat), `aichat-lg` focuses on a **zero-doc, zero-manual-YAML** terminal workflow:
+
+- **Unified Configuration Center & Custom Presets (`--config` / `.config`)**: Interactive categorized configuration center covering all 38 top-level `config.yaml` options with fuzzy search, live effect & recommendation hints, `AICHAT_LG_*` env-override warnings, `list`/`get`/`set`/`unset` commands (including `mapping_tools` & `document_loaders` map entries), 4 built-in presets (`daily`, `coding`, `session`, `pipe`), and custom user presets (`save-preset` / `delete-preset` in `presets/`).
+- **Comment-Preserving Atomic YAML Editor & Full CLI CRUD**: Every provider, model, role, session, agent-config, RAG, and macro can be added, updated, or deleted from the CLI without editing YAML by hand — writes are atomic and **preserve all YAML comments**. Includes live model discovery & smart merging (`--update-models`, `--update-all-models`), per-model metadata editing (`--update-model`), provider proxy/timeout & platform fields (`--update-provider`), and confirmation prompts for interactive deletions.
+- **Built-in Zero-Doc Handbook & Health Diagnostics (`--guide` / `--doctor`)**: Built-in bilingual manual (`--guide [topic]`, `.guide`, `--config help [group|key|all]`) and one-command environment diagnostics (`--doctor`) checking `config.yaml` syntax/schema, active env overrides, external tools (`pdftotext`/`pandoc`/editor/shell), and default model connectivity.
+- **Built-in Fuzzy Picker & Progressive Multi-Level Tab Completion**: Zero-dependency terminal fuzzy picker with preview pane and name/content search modes (opens automatically when selection flags or REPL dot-commands omit arguments); unified multi-level `<Tab>` completion across PowerShell, Bash, Zsh, Fish, and Nushell with runtime toggles (`multi_level_completion`, `completion_picker`).
+- **Enhanced REPL & First-Run Onboarding**: Adds `.undo`, `.rewind` (interactive preview picker), `.retry`, `.set --save` with hot-reload for `keybindings`/`editor`, local file path Tab completion for `.file`, and a first-run wizard chaining provider setup, UI language selection, and the optional `daily` preset.
+- **Full Bilingual UI (English / 中文) & Cross-Platform Polish**: Complete English/Chinese localization (`--language`, `--set-language`, `.set language`, `AICHAT_LG_LANGUAGE=auto`), Windows UTF-8 console encoding fixes, and pre-built **Android Termux** release binaries (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`).
 
 ## Install
 
-### Pre-built Binaries
+### With Cargo (Recommended for Rust users)
 
-Download pre-built binaries for macOS, Linux, and Windows from [GitHub Releases](https://github.com/aslingguang/aichat/releases), extract them, and add the `aichat` binary to your `$PATH`.
+```sh
+cargo install aichat-lg
+```
+
+### Pre-built Binaries (macOS / Linux / Windows / Android Termux)
+
+Download pre-built binaries for macOS, Linux, Windows, and Android Termux (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`) from [GitHub Releases](https://github.com/aslingguang/aichat-lg/releases), extract them, and add the `aichat-lg` binary to your `$PATH` (on Termux, place it in `$PREFIX/bin/aichat-lg` and run `chmod +x $PREFIX/bin/aichat-lg`).
 
 ### Build from Source
 
 ```sh
-git clone https://github.com/aslingguang/aichat
-cd aichat
-cargo build --release      # binary: target/release/aichat
+git clone https://github.com/aslingguang/aichat-lg
+cd aichat-lg
+cargo build --release      # binary: target/release/aichat-lg
 ```
 
 ## Quick Start
 
 ```sh
-aichat --guide               # built-in zero-doc quick guide & recommendations
-aichat --add-provider        # interactive: add an API provider and its models
-aichat --set-default-model   # interactive: pick and persist the default chat model
-aichat --config              # interactive: config center (with live hints & presets)
-aichat --config help         # view --config usage, setting effects & recommendations
-aichat --doctor              # diagnose config syntax, model connectivity, env & tools
-aichat --language zh         # switch the UI language for this run (en, zh, auto)
-aichat                       # start the Chat-REPL
-aichat -e "find files larger than 100MB"   # Shell Assistant
-aichat -f src/ Cargo.toml -- "review this crate"
+aichat-lg --guide               # built-in zero-doc quick guide & recommendations
+aichat-lg --add-provider        # interactive: add an API provider and its models
+aichat-lg --set-default-model   # interactive: pick and persist the default chat model
+aichat-lg --config              # interactive: config center (with live hints & presets)
+aichat-lg --config help         # view --config usage, setting effects & recommendations
+aichat-lg --doctor              # diagnose config syntax, model connectivity, env & tools
+aichat-lg --language zh         # switch the UI language for this run (en, zh, auto)
+aichat-lg                       # start the Chat-REPL
+aichat-lg -e "find files larger than 100MB"   # Shell Assistant
+aichat-lg -f src/ Cargo.toml -- "review this crate"
 ```
 
 Every selection flag (`--model`, `--role`, `--session`, `--agent`, `--rag`, `--macro`, `--config`) opens an interactive fuzzy picker or menu when its value is omitted.
@@ -56,19 +75,19 @@ The whole interface — CLI help, REPL command list, pickers, prompts and error 
 
 | How | Command | Scope |
 | --- | --- | --- |
-| Temporary | `aichat --language zh` | This run only |
-| Persistent | `aichat --set-language zh` | Saved to `config.yaml` |
+| Temporary | `aichat-lg --language zh` | This run only |
+| Persistent | `aichat-lg --set-language zh` | Saved to `config.yaml` |
 | Live in REPL | `.set language zh` | Current REPL session |
-| Environment | `AICHAT_LANGUAGE=auto` | Follows the system locale |
+| Environment | `AICHAT_LG_LANGUAGE=auto` | Follows the system locale |
 
-Resolution order: `--language` > `AICHAT_LANGUAGE` > `language` in `config.yaml` > English. Accepted values: `en`, `zh`, `auto` (plus aliases such as `zh-CN`, `English`, `中文`).
+Resolution order: `--language` > `AICHAT_LG_LANGUAGE` > `language` in `config.yaml` > English. Accepted values: `en`, `zh`, `auto` (plus aliases such as `zh-CN`, `English`, `中文`).
 
 ### Interactive Fuzzy Picker & Progressive Tab Completion
 
 A built-in terminal picker (no external dependency) and multi-level Tab completion engine power interactive selection:
 
 - Fuzzy matching over names, plus name/content search modes and a preview pane
-- Progressive multi-level `<Tab>` completion (`aichat --config help <Tab>`, `--config set <key> <Tab>`, `--config preset <Tab>`) with smart routing (`auto` shows inline lists for short options and preview pickers for large/complex lists)
+- Progressive multi-level `<Tab>` completion (`aichat-lg --config help <Tab>`, `--config set <key> <Tab>`, `--config preset <Tab>`) with smart routing (`auto` shows inline lists for short options and preview pickers for large/complex lists)
 - Toggleable at runtime via `multi_level_completion` (`true`/`false`, default `true`) and `completion_picker` (`auto`/`always`/`never`)
 
 ### Built-in Guide, Diagnostics & Unified Configuration Center
@@ -77,17 +96,17 @@ Manage every `config.yaml` option from the CLI or REPL — with built-in effect 
 
 | Command | Description |
 | --- | --- |
-| `aichat --guide [TOPIC]` | Built-in zero-doc handbook (`quickstart`, `providers`, `config`, `repl`, `workflows`, `all`) |
-| `aichat --doctor` | One-command health check (`config.yaml` syntax, default model connectivity, `AICHAT_*` env overrides, `pdftotext`/`pandoc`/editor) |
-| `aichat --config` | Interactive categorized config center (fuzzy search, live effect/recommendation hints, presets & map editor) |
-| `aichat --config help [GROUP\|KEY\|all]` | Show `--config` usage, recommended presets, or detailed effect & recommendation for any group/key |
-| `aichat --config preset [NAME]` | Preview and one-click apply built-in (`daily`, `coding`, `session`, `pipe`) or custom presets |
-| `aichat --config save-preset [NAME]` | Save your current settings (modified-only, multi-select, or full snapshot) as a reusable preset |
-| `aichat --config delete-preset [NAME]` | Delete saved custom preset(s) |
-| `aichat --config list [GROUP]` | List current values across all 8 groups (highlights active `AICHAT_*` env overrides) |
-| `aichat --config get <KEY>` | Read a single setting (supports `<map>.<subkey>`, e.g. `document_loaders.pdf`) |
-| `aichat --config set <KEY> <VALUE>` | Persist any scalar or map entry (`--config set document_loaders.pdf 'pdftotext $1 -'`) |
-| `aichat --config unset <KEY>` | Reset a setting back to default / `null` or remove a map entry |
+| `aichat-lg --guide [TOPIC]` | Built-in zero-doc handbook (`quickstart`, `providers`, `config`, `repl`, `workflows`, `all`) |
+| `aichat-lg --doctor` | One-command health check (`config.yaml` syntax, default model connectivity, `AICHAT_LG_*` env overrides, `pdftotext`/`pandoc`/editor) |
+| `aichat-lg --config` | Interactive categorized config center (fuzzy search, live effect/recommendation hints, presets & map editor) |
+| `aichat-lg --config help [GROUP\|KEY\|all]` | Show `--config` usage, recommended presets, or detailed effect & recommendation for any group/key |
+| `aichat-lg --config preset [NAME]` | Preview and one-click apply built-in (`daily`, `coding`, `session`, `pipe`) or custom presets |
+| `aichat-lg --config save-preset [NAME]` | Save your current settings (modified-only, multi-select, or full snapshot) as a reusable preset |
+| `aichat-lg --config delete-preset [NAME]` | Delete saved custom preset(s) |
+| `aichat-lg --config list [GROUP]` | List current values across all 8 groups (highlights active `AICHAT_LG_*` env overrides) |
+| `aichat-lg --config get <KEY>` | Read a single setting (supports `<map>.<subkey>`, e.g. `document_loaders.pdf`) |
+| `aichat-lg --config set <KEY> <VALUE>` | Persist any scalar or map entry (`--config set document_loaders.pdf 'pdftotext $1 -'`) |
+| `aichat-lg --config unset <KEY>` | Reset a setting back to default / `null` or remove a map entry |
 
 ### Provider & Model Management
 
@@ -109,13 +128,13 @@ Full CRUD from the command line — no manual YAML editing required. Interactive
 
 ### CMD Mode
 
-Explore powerful command-line functionalities with AIChat's CMD mode.
+Explore powerful command-line functionalities with CMD mode.
 
 ![aichat-cmd](https://github.com/user-attachments/assets/6c58c549-1564-43cf-b772-e1c9fe91d19c)
 
 ### REPL Mode
 
-An interactive Chat-REPL with tab autocompletion (commands, models, roles, sessions and local file paths), multi-line input, history search, configurable keybindings (emacs/vi), an external editor (<kbd>Ctrl+O</kbd>) and custom prompts.
+An interactive Chat-REPL with tab autocompletion (commands, models, roles, sessions, config keys and local file paths), multi-line input, history search, configurable keybindings (emacs/vi), an external editor (<kbd>Ctrl+O</kbd>) and custom prompts.
 
 ![aichat-repl](https://github.com/user-attachments/assets/218fab08-cdae-4c3b-bcf8-39b6651f1362)
 
@@ -147,19 +166,19 @@ Type `:::` to start multi-line editing and `:::` again to finish it.
 
 ### Shell Assistant
 
-Elevate your command-line efficiency. Describe your task in natural language and AIChat turns it into a precise shell command, adapted to your OS and shell. Generated commands can be **executed, revised, described, copied or discarded**.
+Elevate your command-line efficiency. Describe your task in natural language and `aichat-lg` turns it into a precise shell command, adapted to your OS and shell. Generated commands can be **executed, revised, described, copied or discarded**.
 
 ![aichat-execute](https://github.com/user-attachments/assets/0c77e901-0da2-4151-aefc-a2af96bbb004)
 
 ```sh
-aichat -e "list the 10 largest files in this repo"
+aichat-lg -e "list the 10 largest files in this repo"
 ```
 
 Add the shell integration to bind <kbd>Alt+E</kbd> to the assistant (bash, zsh, fish, PowerShell, Nushell):
 
 ```sh
 # bash
-echo 'source /path/to/aichat/scripts/shell-integration/integration.bash' >> ~/.bashrc
+echo 'source /path/to/aichat-lg/scripts/shell-integration/integration.bash' >> ~/.bashrc
 # PowerShell
 # add scripts/shell-integration/integration.ps1 to your $PROFILE
 ```
@@ -168,17 +187,17 @@ echo 'source /path/to/aichat/scripts/shell-integration/integration.bash' >> ~/.b
 
 Accept diverse input forms such as stdin, local files and directories, and remote URLs, allowing flexibility in data handling.
 
-| Input             | CMD                                  | REPL                             |
-| ----------------- | ------------------------------------ | -------------------------------- |
-| CMD               | `aichat hello`                       |                                  |
-| STDIN             | `cat data.txt \| aichat`             |                                  |
-| Last Reply        |                                      | `.file %%`                       |
-| Local files       | `aichat -f image.png -f data.txt`    | `.file image.png data.txt`       |
-| Local directories | `aichat -f dir/`                     | `.file dir/`                     |
-| Remote URLs       | `aichat -f https://example.com`      | `.file https://example.com`      |
-| External commands | ```aichat -f '`git diff`'```         | ```.file `git diff` ```          |
-| Document loaders  | `aichat -f jina:https://example.com` | `.file jina:https://example.com` |
-| Combine Inputs    | `aichat -f dir/ -f data.txt explain` | `.file dir/ data.txt -- explain` |
+| Input             | CMD                                     | REPL                             |
+| ----------------- | --------------------------------------- | -------------------------------- |
+| CMD               | `aichat-lg hello`                       |                                  |
+| STDIN             | `cat data.txt \| aichat-lg`             |                                  |
+| Last Reply        |                                         | `.file %%`                       |
+| Local files       | `aichat-lg -f image.png -f data.txt`    | `.file image.png data.txt`       |
+| Local directories | `aichat-lg -f dir/`                     | `.file dir/`                     |
+| Remote URLs       | `aichat-lg -f https://example.com`      | `.file https://example.com`      |
+| External commands | ```aichat-lg -f '`git diff`'```         | ```.file `git diff` ```          |
+| Document loaders  | `aichat-lg -f jina:https://example.com` | `.file jina:https://example.com` |
+| Combine Inputs    | `aichat-lg -f dir/ -f data.txt explain` | `.file dir/ data.txt -- explain` |
 
 In REPL mode, `.file` autocompletes local paths (including relative paths, paths with spaces and directories).
 
@@ -227,7 +246,7 @@ CLI: `--rag [RAG]`, `--rebuild-rag`, `--delete-rag`, `--list-rags`. REPL: `.rag`
 
 Function calling supercharges LLMs by connecting them to external tools and data sources, enabling LLMs to go beyond their core capabilities and tackle a wider range of tasks.
 
-We have created a new repository [https://github.com/aslingguang/llm-functions](https://github.com/aslingguang/llm-functions) to help you make the most of this feature.
+See [llm-functions](https://github.com/sigoden/llm-functions) to help you make the most of this feature.
 
 #### AI Tools
 
@@ -245,10 +264,10 @@ CLI: `--agent/-a [AGENT]`, `--agent-variable <NAME> <VALUE>`, `--update-agent-co
 
 ### Local Server Capabilities
 
-AIChat includes a lightweight built-in HTTP server for easy deployment.
+`aichat-lg` includes a lightweight built-in HTTP server for easy deployment.
 
 ```
-$ aichat --serve
+$ aichat-lg --serve
 Chat Completions API: http://127.0.0.1:8000/v1/chat/completions
 Embeddings API:       http://127.0.0.1:8000/v1/embeddings
 Rerank API:           http://127.0.0.1:8000/v1/rerank
@@ -293,40 +312,40 @@ A web platform to compare different LLMs side-by-side.
 
 ## Custom Themes
 
-AIChat supports custom dark and light themes, which highlight response text and code blocks.
+`aichat-lg` supports custom dark and light themes, which highlight response text and code blocks.
 
-![aichat-themes](https://github.com/aslingguang/aichat/assets/4012553/29fa8b79-031e-405d-9caa-70d24fa0acf8)
+![aichat-themes](https://github.com/sigoden/aichat/assets/4012553/29fa8b79-031e-405d-9caa-70d24fa0acf8)
 
-Set `theme: light` or `theme: dark` in `config.yaml` (or `AICHAT_THEME`). When unset, AIChat detects the terminal color scheme. Drop a custom `light.tmTheme` / `dark.tmTheme` into the config directory to override the built-in themes.
+Set `theme: light` or `theme: dark` in `config.yaml` (or `AICHAT_LG_THEME`). When unset, `aichat-lg` detects the terminal color scheme. Drop a custom `light.tmTheme` / `dark.tmTheme` into the config directory to override the built-in themes.
 
 ## Shell Completions
 
-`aichat --completions <shell>` **prints** the completion script to stdout (it does not modify your shell config automatically). Evaluate or save its output in your shell profile to enable `<Tab>` autocompletion — including **multi-level subcommand completion** (e.g. `aichat --config help <Tab>`, `aichat --config set <key> <Tab>`) and **fuzzy picker integration**:
+`aichat-lg --completions <shell>` **prints** the completion script to stdout (it does not modify your shell config automatically). Evaluate or save its output in your shell profile to enable `<Tab>` autocompletion — including **multi-level subcommand completion** (e.g. `aichat-lg --config help <Tab>`, `aichat-lg --config set <key> <Tab>`) and **fuzzy picker integration**:
 
 ```powershell
 # PowerShell (add to your $PROFILE, AFTER any PSReadLine / PSFzf Tab bindings)
-Invoke-Expression (& aichat --completions pwsh | Out-String)
+Invoke-Expression (& aichat-lg --completions pwsh | Out-String)
 ```
 
 ```sh
 # Bash (add to ~/.bashrc)
-eval "$(aichat --completions bash)"
+eval "$(aichat-lg --completions bash)"
 
 # Zsh (add to ~/.zshrc)
-eval "$(aichat --completions zsh)"
+eval "$(aichat-lg --completions zsh)"
 
 # Fish (save once)
-aichat --completions fish > ~/.config/fish/completions/aichat.fish
+aichat-lg --completions fish > ~/.config/fish/completions/aichat-lg.fish
 
 # Nushell (save and source in config.nu)
-aichat --completions nu | save -f ~/.config/nushell/aichat-completions.nu
+aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 ```
 
-- **Important for PowerShell users with `PSFzf` / `MenuComplete`:** place the `Invoke-Expression` line **after** `Set-PSReadLineKeyHandler -Key Tab` in `$PROFILE` if you want `<Tab>` to open AIChat's built-in preview fuzzy picker directly (it still delegates non-AIChat commands back to `Invoke-FzfTabCompletion` / `MenuComplete`). Even if placed earlier, multi-level list completion works seamlessly inside `PSFzf` / `MenuComplete`.
-- **Important if building from source:** make sure the `aichat` binary in your `$PATH` is the same newly built binary used in `--completions` (avoid mixing an older Scoop/Homebrew binary in `$PATH` with a newer `target/release/aichat`).
+- **Important for PowerShell users with `PSFzf` / `MenuComplete`:** place the `Invoke-Expression` line **after** `Set-PSReadLineKeyHandler -Key Tab` in `$PROFILE` if you want `<Tab>` to open `aichat-lg`'s built-in preview fuzzy picker directly (it still delegates non-`aichat-lg` commands back to `Invoke-FzfTabCompletion` / `MenuComplete`). Even if placed earlier, multi-level list completion works seamlessly inside `PSFzf` / `MenuComplete`.
+- **Important if building from source:** make sure the `aichat-lg` binary in your `$PATH` is the same newly built binary used in `--completions`.
 - **Dynamic completion tuning (no script reload required):**
-  - `aichat --config set multi_level_completion true|false` — enable/disable multi-level `<Tab>` completion (default: `true`)
-  - `aichat --config set completion_picker auto|always|never` — control when `<Tab>` opens the full-screen fuzzy picker vs. inline list (default: `auto`)
+  - `aichat-lg --config set multi_level_completion true|false` — enable/disable multi-level `<Tab>` completion (default: `true`)
+  - `aichat-lg --config set completion_picker auto|always|never` — control when `<Tab>` opens the full-screen fuzzy picker vs. inline list (default: `auto`)
 
 ## CLI Reference
 
@@ -341,13 +360,13 @@ aichat --completions nu | save -f ~/.config/nushell/aichat-completions.nu
 | Macro | `--macro`, `--add-macro`, `--update-macro`, `--delete-macro`, `--list-macros` |
 | General | `--config [ARGS]`, `--guide [TOPIC]`, `--doctor`, `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
 
-Run `aichat --help` (or `aichat --language zh --help`) for grouped, localized help, `aichat --guide` for the built-in quick handbook, or `aichat --config help` for detailed configuration recommendations.
+Run `aichat-lg --help` (or `aichat-lg --language zh --help`) for grouped, localized help, `aichat-lg --guide` for the built-in quick handbook, or `aichat-lg --config help` for detailed configuration recommendations.
 
 ## Configuration
 
-- **First-run setup:** when no `config.yaml` exists, AIChat launches an interactive wizard to add your first provider & models, choose the default UI language, and optionally apply the `daily` recommended preset.
-- **Config file:** `~/.config/aichat/config.yaml` (override with `AICHAT_CONFIG_FILE` / `AICHAT_CONFIG_DIR`); see [`config.example.yaml`](./config.example.yaml) and [`config.agent.example.yaml`](./config.agent.example.yaml).
-- **Environment variables:** every config key has an `AICHAT_<KEY>` counterpart (e.g. `AICHAT_MODEL`, `AICHAT_LANGUAGE`, `AICHAT_THEME`, `AICHAT_SERVE_ADDR`). Run `aichat --doctor` to inspect active overrides.
+- **First-run setup:** when no `config.yaml` exists, `aichat-lg` launches an interactive wizard to add your first provider & models, choose the default UI language, and optionally apply the `daily` recommended preset.
+- **Config file:** `~/.config/aichat-lg/config.yaml` (override with `AICHAT_LG_CONFIG_FILE` / `AICHAT_LG_CONFIG_DIR`); see [`config.example.yaml`](./config.example.yaml) and [`config.agent.example.yaml`](./config.agent.example.yaml).
+- **Environment variables:** every config key has an `AICHAT_LG_<KEY>` counterpart (e.g. `AICHAT_LG_MODEL`, `AICHAT_LG_LANGUAGE`, `AICHAT_LG_THEME`, `AICHAT_LG_SERVE_ADDR`). Run `aichat-lg --doctor` to inspect active overrides.
 - **Other locations:** `roles/`, `sessions/`, `rags/`, `macros/`, `presets/`, `agents/` and `functions/` each have their own directory under the config dir.
 - **Model metadata:** `--sync-models` refreshes built-in models from `sync_models_url`.
 
@@ -359,23 +378,26 @@ cargo clippy --all --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-## Documentation
+## Documentation & Credits
 
-- [Chat-REPL Guide](https://github.com/aslingguang/aichat/wiki/Chat-REPL-Guide)
-- [Command-Line Guide](https://github.com/aslingguang/aichat/wiki/Command-Line-Guide)
-- [Role Guide](https://github.com/aslingguang/aichat/wiki/Role-Guide)
-- [Macro Guide](https://github.com/aslingguang/aichat/wiki/Macro-Guide)
-- [RAG Guide](https://github.com/aslingguang/aichat/wiki/RAG-Guide)
-- [Environment Variables](https://github.com/aslingguang/aichat/wiki/Environment-Variables)
-- [Configuration Guide](https://github.com/aslingguang/aichat/wiki/Configuration-Guide)
-- [Custom Theme](https://github.com/aslingguang/aichat/wiki/Custom-Theme)
-- [Custom REPL Prompt](https://github.com/aslingguang/aichat/wiki/Custom-REPL-Prompt)
-- [FAQ](https://github.com/aslingguang/aichat/wiki/FAQ)
+`aichat-lg` is forked from [sigoden/aichat](https://github.com/sigoden/aichat). Core concept guides from upstream remain helpful alongside the built-in `aichat-lg --guide` and `aichat-lg --config help`:
+
+- [Upstream Wiki (sigoden/aichat)](https://github.com/sigoden/aichat/wiki)
+- [Chat-REPL Guide](https://github.com/sigoden/aichat/wiki/Chat-REPL-Guide)
+- [Command-Line Guide](https://github.com/sigoden/aichat/wiki/Command-Line-Guide)
+- [Role Guide](https://github.com/sigoden/aichat/wiki/Role-Guide)
+- [Macro Guide](https://github.com/sigoden/aichat/wiki/Macro-Guide)
+- [RAG Guide](https://github.com/sigoden/aichat/wiki/RAG-Guide)
+- [Environment Variables](https://github.com/sigoden/aichat/wiki/Environment-Variables)
+- [Configuration Guide](https://github.com/sigoden/aichat/wiki/Configuration-Guide)
+- [Custom Theme](https://github.com/sigoden/aichat/wiki/Custom-Theme)
+- [Custom REPL Prompt](https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt)
+- [FAQ](https://github.com/sigoden/aichat/wiki/FAQ)
 
 ## License
 
 Copyright (c) 2023-2025 aichat-developers.
 
-AIChat is made available under the terms of either the MIT License or the Apache License 2.0, at your option.
+`aichat-lg` is made available under the terms of either the MIT License or the Apache License 2.0, at your option.
 
 See the LICENSE-APACHE and LICENSE-MIT files for license details.

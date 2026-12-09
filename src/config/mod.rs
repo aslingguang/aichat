@@ -80,7 +80,7 @@ const CLIENTS_FIELD: &str = "clients";
 const SERVE_ADDR: &str = "127.0.0.1:8000";
 
 const SYNC_MODELS_URL: &str =
-    "https://raw.githubusercontent.com/aslingguang/aichat/refs/heads/main/models.yaml";
+    "https://raw.githubusercontent.com/aslingguang/aichat-lg/refs/heads/main/models.yaml";
 
 const SUMMARIZE_PROMPT: &str =
     "Summarize the discussion briefly in 200 words or less to use as a prompt for future context.";
@@ -316,10 +316,10 @@ impl Config {
         if let Ok(v) = env::var(get_env_name("config_dir")) {
             PathBuf::from(v)
         } else if let Ok(v) = env::var("XDG_CONFIG_HOME") {
-            PathBuf::from(v).join(env!("CARGO_CRATE_NAME"))
+            PathBuf::from(v).join(env!("CARGO_PKG_NAME"))
         } else {
             let dir = dirs::config_dir().expect("No user's config directory");
-            dir.join(env!("CARGO_CRATE_NAME"))
+            dir.join(env!("CARGO_PKG_NAME"))
         }
     }
 
@@ -517,7 +517,7 @@ impl Config {
                 true => None,
                 false => Some(Config::local_path(&format!(
                     "{}.log",
-                    env!("CARGO_CRATE_NAME")
+                    env!("CARGO_PKG_NAME")
                 ))),
             },
         };
@@ -778,8 +778,8 @@ impl Config {
                     tr("Current default model was removed:", "当前默认模型已被移除："),
                     current_model_id,
                     tr(
-                        "Run `aichat --set-default-model` to choose a new default model.",
-                        "请运行 `aichat --set-default-model` 重新设置默认模型。"
+                        "Run `aichat-lg --set-default-model` to choose a new default model.",
+                        "请运行 `aichat-lg --set-default-model` 重新设置默认模型。"
                     )
                 ))
             );
@@ -842,8 +842,8 @@ impl Config {
                         "{} '{target}'. {}",
                         tr("Model not found in config.yaml:", "config.yaml 中未找到模型"),
                         tr(
-                            "Run `aichat --list-models` to see available models.",
-                            "请运行 `aichat --list-models` 查看可用模型。"
+                            "Run `aichat-lg --list-models` to see available models.",
+                            "请运行 `aichat-lg --list-models` 查看可用模型。"
                         )
                     );
                 }
@@ -927,8 +927,8 @@ impl Config {
                         tr("Current default model was deleted:", "当前默认模型已被删除："),
                         cfg.model_id,
                         tr(
-                            "Run `aichat --set-default-model` to set a new one.",
-                            "请运行 `aichat --set-default-model` 设置新的默认模型。"
+                            "Run `aichat-lg --set-default-model` to set a new one.",
+                            "请运行 `aichat-lg --set-default-model` 设置新的默认模型。"
                         )
                     ))
                 );
@@ -973,8 +973,8 @@ impl Config {
                             "{} '{input}'. {}",
                             tr("Unknown chat model", "未知的对话模型"),
                             tr(
-                                "Run `aichat --list-models` to see available models.",
-                                "请运行 `aichat --list-models` 查看可用模型。"
+                                "Run `aichat-lg --list-models` to see available models.",
+                                "请运行 `aichat-lg --list-models` 查看可用模型。"
                             )
                         );
                     }
@@ -988,8 +988,8 @@ impl Config {
                             "{} '{input}'. {}",
                             tr("Unknown chat model", "未知的对话模型"),
                             tr(
-                                "Run `aichat --list-models` to see available models.",
-                                "请运行 `aichat --list-models` 查看可用模型。"
+                                "Run `aichat-lg --list-models` to see available models.",
+                                "请运行 `aichat-lg --list-models` 查看可用模型。"
                             )
                         );
                     }
@@ -1374,8 +1374,8 @@ impl Config {
                     tr("Current default model belonged to a deleted provider:", "当前默认模型所属的供应商已被删除："),
                     cfg.model_id,
                     tr(
-                        "Run `aichat --set-default-model` to set a new default model.",
-                        "请运行 `aichat --set-default-model` 重新设置默认模型。"
+                        "Run `aichat-lg --set-default-model` to set a new default model.",
+                        "请运行 `aichat-lg --set-default-model` 重新设置默认模型。"
                     )
                 ))
             );
@@ -2978,7 +2978,7 @@ impl Config {
         if !agent_config_path.exists() {
             std::fs::write(
                 &agent_config_path,
-                "# see https://github.com/aslingguang/aichat/blob/main/config.agent.example.yaml\n",
+                "# see https://github.com/aslingguang/aichat-lg/blob/main/config.agent.example.yaml\n",
             )
             .with_context(|| format!("Failed to write to '{}'", agent_config_path.display()))?;
         }
@@ -3894,7 +3894,7 @@ impl Config {
         if let Some("auto") = self.user_agent.as_deref() {
             self.user_agent = Some(format!(
                 "{}/{}",
-                env!("CARGO_CRATE_NAME"),
+                env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION")
             ));
         }
@@ -4128,7 +4128,7 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
 
     let config_data = serde_yaml::to_string(&config).with_context(|| "Failed to create config")?;
     let config_data = format!(
-        "# see https://github.com/aslingguang/aichat/blob/main/config.example.yaml\n\n{config_data}"
+        "# see https://github.com/aslingguang/aichat-lg/blob/main/config.example.yaml\n\n{config_data}"
     );
 
     ensure_parent_exists(config_path)?;
@@ -4217,8 +4217,8 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
     println!(
         "{}\n",
         dimmed_text(tr(
-            "Tip: Run `aichat --guide` anytime for a zero-doc quick handbook, or `aichat --config` to tune settings.",
-            "提示：随时运行 `aichat --guide` 查看内置速查指南，或运行 `aichat --config` 调整配置。"
+            "Tip: Run `aichat-lg --guide` anytime for a zero-doc quick handbook, or `aichat-lg --config` to tune settings.",
+            "提示：随时运行 `aichat-lg --guide` 查看内置速查指南，或运行 `aichat-lg --config` 调整配置。"
         ))
     );
 

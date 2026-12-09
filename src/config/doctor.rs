@@ -64,8 +64,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
     println!(
         "{}\n",
         tr(
-            "=== AIChat Diagnostic Report ===",
-            "=== AIChat 环境与配置诊断报告 ==="
+            "=== aichat-lg Diagnostic Report ===",
+            "=== aichat-lg 环境与配置诊断报告 ==="
         )
     );
 
@@ -76,7 +76,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
         Lang::Zh => "zh",
     };
     stats.pass(&format!(
-        "aichat v{} ({}-{}) | TTY={} | UI language={lang_label}",
+        "{} v{} ({}-{}) | TTY={} | UI language={lang_label}",
+        env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),
         env::consts::OS,
         env::consts::ARCH,
@@ -118,8 +119,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
             tr("Config file does not exist at", "未找到配置文件"),
             config_path.display(),
             tr(
-                "run `aichat --add-provider` to initialize.",
-                "请运行 `aichat --add-provider` 完成初始化。"
+                "run `aichat-lg --add-provider` to initialize.",
+                "请运行 `aichat-lg --add-provider` 完成初始化。"
             )
         ));
         None
@@ -251,8 +252,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                     tr("Configured editor not found in PATH", "配置的编辑器未在 PATH 中找到"),
                     editor_cmd,
                     tr(
-                        "update via `aichat --config set editor <cmd>`.",
-                        "可通过 `aichat --config set editor <命令>` 修改。"
+                        "update via `aichat-lg --config set editor <cmd>`.",
+                        "可通过 `aichat-lg --config set editor <命令>` 修改。"
                     )
                 ));
             }
@@ -357,8 +358,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
     let client_names = list_client_names(&cfg);
     if client_names.is_empty() {
         stats.error(tr(
-            "No valid providers configured in `clients`. Run `aichat --add-provider`.",
-            "`clients` 中没有有效的模型供应商。请运行 `aichat --add-provider` 添加。",
+            "No valid providers configured in `clients`. Run `aichat-lg --add-provider`.",
+            "`clients` 中没有有效的模型供应商。请运行 `aichat-lg --add-provider` 添加。",
         ));
         print_doctor_summary(&stats);
         return Ok(());
@@ -376,8 +377,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
             Some(m) => m.id(),
             None => {
                 stats.error(tr(
-                    "No chat models available. Run `aichat --update-models` or `aichat --add-provider`.",
-                    "没有可用的对话模型。请运行 `aichat --update-models` 或 `aichat --add-provider`。",
+                    "No chat models available. Run `aichat-lg --update-models` or `aichat-lg --add-provider`.",
+                    "没有可用的对话模型。请运行 `aichat-lg --update-models` 或 `aichat-lg --add-provider`。",
                 ));
                 print_doctor_summary(&stats);
                 return Ok(());
@@ -404,8 +405,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                 "{} '{target_model_id}': {err} — {}",
                 tr("Failed to resolve default model", "默认模型解析失败"),
                 tr(
-                    "run `aichat --set-default-model` to pick a valid model.",
-                    "请运行 `aichat --set-default-model` 重新选择。"
+                    "run `aichat-lg --set-default-model` to pick a valid model.",
+                    "请运行 `aichat-lg --set-default-model` 重新选择。"
                 )
             ));
             print_doctor_summary(&stats);
@@ -506,8 +507,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                         tr("Provider connectivity check failed", "供应商连通性检测失败"),
                         resolved_model.client_name(),
                         tr(
-                            "Check `api_base`, `api_key`, or `extra.proxy` via `aichat --update-provider`.",
-                            "请检查 `api_base`、`api_key` 或代理设置（可运行 `aichat --update-provider` 修改）。"
+                            "Check `api_base`, `api_key`, or `extra.proxy` via `aichat-lg --update-provider`.",
+                            "请检查 `api_base`、`api_key` 或代理设置（可运行 `aichat-lg --update-provider` 修改）。"
                         )
                     ));
                 }
@@ -518,8 +519,8 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                     tr("Provider probe timed out", "供应商连接超时"),
                     resolved_model.client_name(),
                     tr(
-                        "check network or configure `extra.proxy` via `aichat --update-provider`.",
-                        "请检查网络或通过 `aichat --update-provider` 配置代理 `extra.proxy`。"
+                        "check network or configure `extra.proxy` via `aichat-lg --update-provider`.",
+                        "请检查网络或通过 `aichat-lg --update-provider` 配置代理 `extra.proxy`。"
                     )
                 ));
             }

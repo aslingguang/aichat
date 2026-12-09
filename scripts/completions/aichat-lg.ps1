@@ -1,9 +1,9 @@
 using namespace System.Management.Automation
 using namespace System.Management.Automation.Language
 
-function Invoke-AichatUtf8 {
+function Invoke-AichatLgUtf8 {
     param(
-        [string]$Exe = 'aichat',
+        [string]$Exe = 'aichat-lg',
         [string[]]$Arguments
     )
     $prevOut = [Console]::OutputEncoding
@@ -19,12 +19,12 @@ function Invoke-AichatUtf8 {
     }
 }
 
-Register-ArgumentCompleter -Native -CommandName @('aichat', 'aichat.exe', 'ai') -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 'ai') -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
     $commandElements = $commandAst.CommandElements
     $command = @(
-        'aichat'
+        'aichat-lg'
         for ($i = 1; $i -lt $commandElements.Count; $i++) {
             $element = $commandElements[$i]
             if ($element -isnot [StringConstantExpressionAst] -or
@@ -38,7 +38,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'aichat.exe', 'ai') 
     ) -join ';'
 
     $completions = @(switch ($command) {
-        'aichat' {
+        'aichat-lg' {
             # Model options
             [CompletionResult]::new('-m', '-m', [CompletionResultType]::ParameterName, 'Select a LLM model (interactive if omitted)')
             [CompletionResult]::new('--model', '--model', [CompletionResultType]::ParameterName, 'Select a LLM model (interactive if omitted)')
@@ -115,15 +115,15 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'aichat.exe', 'ai') 
     })
 
     if ($commandElements.Count -gt 1 -and -not $wordToComplete.StartsWith('-')) {
-        $exe = if ($commandElements.Count -gt 0) { $commandElements[0].Extent.Text.Trim('"', "'") } else { 'aichat' }
-        if ($exe -ieq 'ai') { $exe = 'aichat' }
+        $exe = if ($commandElements.Count -gt 0) { $commandElements[0].Extent.Text.Trim('"', "'") } else { 'aichat-lg' }
+        if ($exe -ieq 'ai') { $exe = 'aichat-lg' }
         $prevWords = @()
         $limit = if ($wordToComplete -eq "") { $commandElements.Count } else { $commandElements.Count - 1 }
         for ($i = 1; $i -lt $limit; $i++) {
             $prevWords += $commandElements[$i].Extent.Text.Trim('"', "'")
         }
         if ($prevWords.Count -gt 0) {
-            $raw = Invoke-AichatUtf8 -Exe $exe -Arguments (@('--complete', '@list', "cur:$wordToComplete") + $prevWords)
+            $raw = Invoke-AichatLgUtf8 -Exe $exe -Arguments (@('--complete', '@list', "cur:$wordToComplete") + $prevWords)
             $lines = @($raw -split '\r?\n' | Where-Object { $_ -ne '' })
             if ($lines.Count -gt 0 -and $lines[0] -eq 'list') {
                 $completions = @(
@@ -160,7 +160,7 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
         if ($tokens.Count -ge 2) {
             $rawCmd = $tokens[0].Text.Trim('"', "'")
             $cmdName = [System.IO.Path]::GetFileNameWithoutExtension($rawCmd)
-            if ($cmdName -ieq 'aichat' -or $cmdName -ieq 'ai') {
+            if ($cmdName -ieq 'aichat-lg' -or $cmdName -ieq 'ai') {
                 $endsWithSpace = ($cursor -gt 0 -and [char]::IsWhiteSpace($line[$cursor - 1]))
                 $prevWords = @()
                 $wordToComplete = ''
@@ -182,8 +182,8 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
                 }
 
                 if ($prevWords.Count -ge 1 -and -not $wordToComplete.StartsWith('-')) {
-                    $cmdExe = if ($cmdName -ieq 'ai') { 'aichat' } else { $rawCmd }
-                    $compRaw = Invoke-AichatUtf8 -Exe $cmdExe -Arguments (@('--complete', "cur:$wordToComplete") + $prevWords)
+                    $cmdExe = if ($cmdName -ieq 'ai') { 'aichat-lg' } else { $rawCmd }
+                    $compRaw = Invoke-AichatLgUtf8 -Exe $cmdExe -Arguments (@('--complete', "cur:$wordToComplete") + $prevWords)
                     $compLines = @($compRaw -split '\r?\n' | Where-Object { $_ -ne '' })
                     if ($compLines.Count -gt 0 -and $compLines[0].StartsWith('picker:')) {
                         $handled = $true
@@ -193,7 +193,7 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
                         } else {
                             @('--pick', $pickKind)
                         }
-                        $picked = Invoke-AichatUtf8 -Exe $cmdExe -Arguments $pickArgs
+                        $picked = Invoke-AichatLgUtf8 -Exe $cmdExe -Arguments $pickArgs
                         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($picked)) {
                             $val = ($picked | Select-Object -First 1).Trim()
                             if ($val -match '\s') {

@@ -1,8 +1,8 @@
-#compdef aichat
+#compdef aichat-lg
 
 autoload -U is-at-least
 
-_aichat() {
+_aichat_lg() {
     typeset -A opt_args
     typeset -a _arguments_options
     local ret=1
@@ -88,18 +88,18 @@ _aichat() {
     case $state in
         models|roles|sessions|agents|rags|macros|providers)
             local -a values expl
-            values=( ${(f)"$(_call_program values aichat --list-$state)"} )
+            values=( ${(f)"$(_call_program values aichat-lg --list-$state)"} )
             _wanted values expl $state compadd -a values && ret=0
             ;;
     esac
     return ret
 }
 
-_aichat_tab_complete() {
+_aichat_lg_tab_complete() {
     local buf="${LBUFFER}"
     local -a words
     words=(${(z)buf})
-    if [[ ${#words[@]} -ge 1 && "${words[1]:t}" == "aichat" ]]; then
+    if [[ ${#words[@]} -ge 1 && "${words[1]:t}" == "aichat-lg" ]]; then
         local -a prev_words
         local query="" replace_len=0
         if [[ "${buf}" == *[[:space:]] ]]; then
@@ -111,16 +111,16 @@ _aichat_tab_complete() {
         fi
         if [[ ${#prev_words[@]} -ge 1 && "$query" != -* ]]; then
             local comp_raw
-            comp_raw="$(aichat --complete "$query" "${prev_words[@]}" 2>/dev/null)"
+            comp_raw="$(aichat-lg --complete "$query" "${prev_words[@]}" 2>/dev/null)"
             local -a comp_lines
             comp_lines=(${(f)comp_raw})
             if [[ ${#comp_lines[@]} -ge 1 && "${comp_lines[1]}" == picker:* ]]; then
                 local kind="${comp_lines[1]#picker:}"
                 local picked
                 if [[ -n "$query" ]]; then
-                    picked="$(aichat --pick "$kind" "$query")"
+                    picked="$(aichat-lg --pick "$kind" "$query")"
                 else
-                    picked="$(aichat --pick "$kind")"
+                    picked="$(aichat-lg --pick "$kind")"
                 fi
                 if [[ $? -eq 0 && -n "$picked" ]]; then
                     if (( replace_len > 0 )); then
@@ -157,18 +157,18 @@ _aichat_tab_complete() {
 }
 
 if [[ -o interactive ]] && whence zle >/dev/null 2>&1; then
-    zle -N _aichat_tab_complete
-    bindkey '^I' _aichat_tab_complete
+    zle -N _aichat_lg_tab_complete
+    bindkey '^I' _aichat_lg_tab_complete
 fi
 
-(( $+functions[_aichat_commands] )) ||
-_aichat_commands() {
+(( $+functions[_aichat_lg_commands] )) ||
+_aichat_lg_commands() {
     local commands; commands=()
-    _describe -t commands 'aichat commands' commands "$@"
+    _describe -t commands 'aichat-lg commands' commands "$@"
 }
 
-if [ "$funcstack[1]" = "_aichat" ]; then
-    _aichat "$@"
+if [ "$funcstack[1]" = "_aichat_lg" ]; then
+    _aichat_lg "$@"
 else
-    compdef _aichat aichat
+    compdef _aichat_lg aichat-lg
 fi
