@@ -33,10 +33,22 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", "显示此帮助指南", AssertState::pass()),
+        ReplCommand::new(
+            ".guide",
+            "Show built-in quick guide & recommendations",
+            "查看内置免查文档速查指南与推荐配置",
+            AssertState::pass(),
+        ),
         ReplCommand::new(".info", "Show system info", "显示系统与配置信息", AssertState::pass()),
+        ReplCommand::new(
+            ".config",
+            "Open interactive config center or help/preset/save-preset/delete-preset/list/get/set/unset",
+            "打开交互式配置中心或执行 help/preset/save-preset/delete-preset/list/get/set/unset",
+            AssertState::pass(),
+        ),
         ReplCommand::new(
             ".edit config",
             "Modify configuration file",
@@ -224,7 +236,12 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
             AssertState::pass(),
         ),
         ReplCommand::new(".copy", "Copy last response", "复制上一条回复", AssertState::pass()),
-        ReplCommand::new(".set", "Modify runtime settings", "修改运行时设置", AssertState::pass()),
+        ReplCommand::new(
+            ".set",
+            "Modify runtime settings (add `--save` to persist)",
+            "修改运行时设置（加 `--save` 持久化写入 config.yaml）",
+            AssertState::pass(),
+        ),
         ReplCommand::new(
             ".delete",
             "Delete roles, sessions, RAGs, or agents",
@@ -270,8 +287,8 @@ impl Repl {
                 env!("CARGO_CRATE_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 tr(
-                    r#"Type ".help" for additional help."#,
-                    r#"输入 ".help" 查看更多帮助。"#
+                    r#"Type ".help" for commands, ".guide" for quick guide, ".config" for config center."#,
+                    r#"输入 ".help" 查看命令，".guide" 查看速查指南，".config" 打开配置中心。"#
                 )
             );
         }
@@ -291,6 +308,9 @@ impl Repl {
                                 self.editor
                                     .run_edit_commands(&[EditCommand::InsertString(text)]);
                             }
+                        }
+                        Ok(ReplAction::RebuildEditor) => {
+                            self.editor = Self::create_editor(&self.config)?;
                         }
                         Ok(ReplAction::Continue) => {}
                         Err(err) => {
@@ -447,6 +467,7 @@ pub enum ReplAction {
     Continue,
     Exit,
     Prefill(String),
+    RebuildEditor,
 }
 
 pub async fn run_repl_command(
@@ -463,6 +484,9 @@ pub async fn run_repl_command(
         Some((cmd, args)) => match cmd {
             ".help" => {
                 dump_repl_help();
+            }
+            ".guide" => {
+                crate::config::print_guide(args)?;
             }
             ".info" => match args {
                 Some("role") => {
@@ -487,11 +511,38 @@ pub async fn run_repl_command(
                     print!("{output}");
                 }
             },
+            ".config" => {
+                let prev_kb = config.read().keybindings.clone();
+                let prev_editor = config.read().editor.clone();
+                let cmd_args: Vec<String> = match args {
+                    Some(raw) => {
+                        let (mut words, trailing) = split_args_text(raw, cfg!(windows));
+                        if !trailing.is_empty() {
+                            words.push(trailing.to_string());
+                        }
+                        words
+                    }
+                    None => vec![],
+                };
+                Config::config_command(config, &cmd_args)?;
+                let changed_editor = config.read().keybindings != prev_kb
+                    || config.read().editor != prev_editor;
+                if changed_editor {
+                    if !config.read().macro_flag {
+                        println!();
+                    }
+                    return Ok(ReplAction::RebuildEditor);
+                }
+            }
             ".model" => match args {
                 Some(name) => {
                     config.write().set_model(name)?;
                 }
-                None => println!("{}", tr("Usage: .model <name>", "用法：.model <模型名>")),
+                None => {
+                    if let Some(name) = config.read().pick_item("model", None)? {
+                        config.write().set_model(&name)?;
+                    }
+                }
             },
             ".prompt" => match args {
                 Some(text) => {
@@ -514,11 +565,11 @@ pub async fn run_repl_command(
                         config.write().use_role(name)?;
                     }
                 },
-                None => println!(
-                    r#"Usage:
-    .role <name>                    # If the role exists, switch to it; otherwise, create a new role
-    .role <name> [text]...          # Temporarily switch to the role, send the text, and switch back"#
-                ),
+                None => {
+                    if let Some(name) = config.read().pick_item("role", None)? {
+                        config.write().use_role(&name)?;
+                    }
+                }
             },
             ".session" => {
                 config.write().use_session(args)?;
@@ -553,7 +604,12 @@ pub async fn run_repl_command(
                     ret?;
                 }
                 None => {
-                    println!(r#"Usage: .agent <agent-name> [session-name] [key=value]..."#)
+                    let picked = config.read().pick_item("agent", None)?;
+                    if let Some(agent_name) = picked {
+                        Config::use_agent(config, &agent_name, None, abort_signal.clone()).await?;
+                    } else {
+                        println!(r#"Usage: .agent <agent-name> [session-name] [key=value]..."#);
+                    }
                 }
             },
             ".starter" => match args {
@@ -668,7 +724,14 @@ pub async fn run_repl_command(
                         macro_execute(config, name, extra, abort_signal.clone()).await?;
                     }
                 }
-                None => println!("Usage: .macro <name> <text>..."),
+                None => {
+                    let picked = config.read().pick_item("macro", None)?;
+                    if let Some(name) = picked {
+                        macro_execute(config, &name, None, abort_signal.clone()).await?;
+                    } else {
+                        println!("Usage: .macro <name> <text>...");
+                    }
+                }
             },
             ".file" => match args {
                 Some(args) => {
@@ -810,13 +873,30 @@ pub async fn run_repl_command(
             }
             ".set" => match args {
                 Some(args) => {
-                    Config::update(config, args)?;
+                    let rebuild = Config::set_runtime_or_save(config, args)?;
+                    if rebuild {
+                        if !config.read().macro_flag {
+                            println!();
+                        }
+                        return Ok(ReplAction::RebuildEditor);
+                    }
                 }
-                _ => {
-                    println!(
-                        "{}",
-                        tr("Usage: .set <key> <value>...", "用法：.set <键> <值>...")
-                    )
+                None => {
+                    let prev_kb = config.read().keybindings.clone();
+                    let prev_editor = config.read().editor.clone();
+                    if let Some(key) = config.read().pick_item("config-key", None)? {
+                        if let Some(spec) = crate::config::find_config_spec(&key) {
+                            Config::edit_setting_interactively(config, spec)?;
+                            if config.read().keybindings != prev_kb
+                                || config.read().editor != prev_editor
+                            {
+                                if !config.read().macro_flag {
+                                    println!();
+                                }
+                                return Ok(ReplAction::RebuildEditor);
+                            }
+                        }
+                    }
                 }
             },
             ".delete" => match args {

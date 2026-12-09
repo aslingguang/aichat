@@ -19,7 +19,7 @@ function Invoke-AichatUtf8 {
     }
 }
 
-Register-ArgumentCompleter -Native -CommandName @('aichat', 'ai') -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName @('aichat', 'aichat.exe', 'ai') -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
     $commandElements = $commandAst.CommandElements
@@ -45,6 +45,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'ai') -ScriptBlock {
             [CompletionResult]::new('--set-default-model', '--set-default-model', [CompletionResultType]::ParameterName, 'Set and save default chat model')
             [CompletionResult]::new('--update-models', '--update-models', [CompletionResultType]::ParameterName, 'Update live models for selected provider(s)')
             [CompletionResult]::new('--update-all-models', '--update-all-models', [CompletionResultType]::ParameterName, 'Update live models for all providers')
+            [CompletionResult]::new('--update-model', '--update-model', [CompletionResultType]::ParameterName, 'Update metadata for a configured model')
             [CompletionResult]::new('--delete-model', '--delete-model', [CompletionResultType]::ParameterName, 'Delete configured model(s)')
             [CompletionResult]::new('--sync-models', '--sync-models', [CompletionResultType]::ParameterName, 'Sync built-in provider models from remote models.yaml')
             [CompletionResult]::new('--list-models', '--list-models', [CompletionResultType]::ParameterName, 'List all available chat models')
@@ -74,6 +75,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'ai') -ScriptBlock {
             [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'Start an agent (interactive if omitted)')
             [CompletionResult]::new('--agent', '--agent', [CompletionResultType]::ParameterName, 'Start an agent (interactive if omitted)')
             [CompletionResult]::new('--agent-variable', '--agent-variable', [CompletionResultType]::ParameterName, 'Set agent variables')
+            [CompletionResult]::new('--update-agent-config', '--update-agent-config', [CompletionResultType]::ParameterName, 'Update agent config.yaml')
             [CompletionResult]::new('--delete-agent-data', '--delete-agent-data', [CompletionResultType]::ParameterName, 'Delete agent data')
             [CompletionResult]::new('--list-agents', '--list-agents', [CompletionResultType]::ParameterName, 'List all agents')
             [CompletionResult]::new('--rag', '--rag', [CompletionResultType]::ParameterName, 'Start a RAG (interactive if omitted)')
@@ -81,9 +83,14 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'ai') -ScriptBlock {
             [CompletionResult]::new('--delete-rag', '--delete-rag', [CompletionResultType]::ParameterName, 'Delete RAG(s)')
             [CompletionResult]::new('--list-rags', '--list-rags', [CompletionResultType]::ParameterName, 'List all RAGs')
             [CompletionResult]::new('--macro', '--macro', [CompletionResultType]::ParameterName, 'Execute a macro (interactive if omitted)')
+            [CompletionResult]::new('--add-macro', '--add-macro', [CompletionResultType]::ParameterName, 'Create a new macro')
+            [CompletionResult]::new('--update-macro', '--update-macro', [CompletionResultType]::ParameterName, 'Update an existing macro')
             [CompletionResult]::new('--delete-macro', '--delete-macro', [CompletionResultType]::ParameterName, 'Delete macro(s)')
             [CompletionResult]::new('--list-macros', '--list-macros', [CompletionResultType]::ParameterName, 'List all macros')
             # Language & General options
+            [CompletionResult]::new('--config', '--config', [CompletionResultType]::ParameterName, 'Interactive config center or help/preset/save-preset/delete-preset/list/get/set/unset')
+            [CompletionResult]::new('--guide', '--guide', [CompletionResultType]::ParameterName, 'Built-in zero-doc quick guide & recommendations')
+            [CompletionResult]::new('--doctor', '--doctor', [CompletionResultType]::ParameterName, 'Diagnose config.yaml syntax, model connectivity, env overrides & external tools')
             [CompletionResult]::new('--language', '--language', [CompletionResultType]::ParameterName, 'Temporarily set display language (en, zh, auto)')
             [CompletionResult]::new('--set-language', '--set-language', [CompletionResultType]::ParameterName, 'Set and save default display language')
             [CompletionResult]::new('--completions', '--completions', [CompletionResultType]::ParameterName, 'Generate shell completion script')
@@ -107,39 +114,29 @@ Register-ArgumentCompleter -Native -CommandName @('aichat', 'ai') -ScriptBlock {
         }
     })
 
-    function Get-AichatValues($arg) {
+    if ($commandElements.Count -gt 1 -and -not $wordToComplete.StartsWith('-')) {
         $exe = if ($commandElements.Count -gt 0) { $commandElements[0].Extent.Text.Trim('"', "'") } else { 'aichat' }
         if ($exe -ieq 'ai') { $exe = 'aichat' }
-        $raw = Invoke-AichatUtf8 -Exe $exe -Arguments @($arg)
-        $raw -split '\r?\n' | Where-Object { $_ -ne '' } | ForEach-Object { [CompletionResult]::new($_) }
-    }
-
-    if ($commandElements.Count -gt 1) {
-        $offset = 2
-        if ($wordToComplete -eq "") {
-            $offset = 1
+        $prevWords = @()
+        $limit = if ($wordToComplete -eq "") { $commandElements.Count } else { $commandElements.Count - 1 }
+        for ($i = 1; $i -lt $limit; $i++) {
+            $prevWords += $commandElements[$i].Extent.Text.Trim('"', "'")
         }
-        $flag = $commandElements[$commandElements.Count - $offset].ToString()
-        if ($flag -ceq "-m" -or $flag -eq "--model" -or $flag -eq "--set-default-model" -or $flag -eq "--delete-model") {
-            $completions = Get-AichatValues "--list-models"
-        } elseif ($flag -ceq "-r" -or $flag -eq "--role" -or $flag -eq "--update-role" -or $flag -eq "--delete-role") {
-            $completions = Get-AichatValues "--list-roles"
-        } elseif ($flag -ceq "-s" -or $flag -eq "--session" -or $flag -eq "--update-session" -or $flag -eq "--delete-session") {
-            $completions = Get-AichatValues "--list-sessions"
-        } elseif ($flag -ceq "-a" -or $flag -eq "--agent" -or $flag -eq "--delete-agent-data") {
-            $completions = Get-AichatValues "--list-agents"
-        } elseif ($flag -eq "--rag" -or $flag -eq "--delete-rag") {
-            $completions = Get-AichatValues "--list-rags"
-        } elseif ($flag -eq "--macro" -or $flag -eq "--delete-macro") {
-            $completions = Get-AichatValues "--list-macros"
-        } elseif ($flag -eq "--update-models" -or $flag -eq "--update-provider" -or $flag -eq "--delete-provider") {
-            $completions = Get-AichatValues "--list-providers"
-        } elseif ($flag -eq "--language" -or $flag -eq "--set-language") {
-            $completions = @('en', 'zh', 'auto') | ForEach-Object { [CompletionResult]::new($_) }
-        } elseif ($flag -eq "--completions") {
-            $completions = @('pwsh', 'bash', 'zsh') | ForEach-Object { [CompletionResult]::new($_) }
-        } elseif ($flag -ceq "-f" -or $flag -eq "--file") {
-            $completions = @()
+        if ($prevWords.Count -gt 0) {
+            $raw = Invoke-AichatUtf8 -Exe $exe -Arguments (@('--complete', '@list', "cur:$wordToComplete") + $prevWords)
+            $lines = @($raw -split '\r?\n' | Where-Object { $_ -ne '' })
+            if ($lines.Count -gt 0 -and $lines[0] -eq 'list') {
+                $completions = @(
+                    for ($j = 1; $j -lt $lines.Count; $j++) {
+                        $parts = $lines[$j] -split "`t", 2
+                        $val = $parts[0]
+                        $desc = if ($parts.Count -gt 1 -and $parts[1] -ne '') { $parts[1] } else { $val }
+                        [CompletionResult]::new($val, $val, [CompletionResultType]::ParameterValue, $desc)
+                    }
+                )
+            } elseif ($lines.Count -gt 0 -and $lines[0] -eq 'files') {
+                $completions = @()
+            }
         }
     }
 
@@ -165,59 +162,64 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
             $cmdName = [System.IO.Path]::GetFileNameWithoutExtension($rawCmd)
             if ($cmdName -ieq 'aichat' -or $cmdName -ieq 'ai') {
                 $endsWithSpace = ($cursor -gt 0 -and [char]::IsWhiteSpace($line[$cursor - 1]))
-                $prevFlag = $null
+                $prevWords = @()
                 $wordToComplete = ''
                 $replaceStart = $cursor
                 $replaceLen = 0
 
                 if ($endsWithSpace) {
-                    $prevFlag = $tokens[-1].Text
+                    for ($i = 1; $i -lt $tokens.Count; $i++) {
+                        $prevWords += $tokens[$i].Text.Trim('"', "'")
+                    }
                 } elseif ($tokens.Count -ge 3) {
-                    $prevFlag = $tokens[-2].Text
+                    for ($i = 1; $i -lt ($tokens.Count - 1); $i++) {
+                        $prevWords += $tokens[$i].Text.Trim('"', "'")
+                    }
                     $lastTok = $tokens[-1]
                     $wordToComplete = $lastTok.Text.Trim('"', "'")
                     $replaceStart = $lastTok.Extent.StartOffset
                     $replaceLen = $lastTok.Extent.EndOffset - $replaceStart
                 }
 
-                $pickKind = $null
-                if ($prevFlag -ceq '-s' -or $prevFlag -eq '--session' -or $prevFlag -eq '--update-session' -or $prevFlag -eq '--delete-session') {
-                    $pickKind = 'session'
-                } elseif ($prevFlag -ceq '-m' -or $prevFlag -eq '--model' -or $prevFlag -eq '--set-default-model' -or $prevFlag -eq '--delete-model') {
-                    $pickKind = 'model'
-                } elseif ($prevFlag -ceq '-r' -or $prevFlag -eq '--role' -or $prevFlag -eq '--update-role' -or $prevFlag -eq '--delete-role') {
-                    $pickKind = 'role'
-                } elseif ($prevFlag -ceq '-a' -or $prevFlag -eq '--agent' -or $prevFlag -eq '--delete-agent-data') {
-                    $pickKind = 'agent'
-                } elseif ($prevFlag -eq '--update-models' -or $prevFlag -eq '--update-provider' -or $prevFlag -eq '--delete-provider') {
-                    $pickKind = 'provider'
-                } elseif ($prevFlag -eq '--add-provider') {
-                    $pickKind = 'provider-type'
-                } elseif ($prevFlag -eq '--rag' -or $prevFlag -eq '--delete-rag') {
-                    $pickKind = 'rag'
-                } elseif ($prevFlag -eq '--macro' -or $prevFlag -eq '--delete-macro') {
-                    $pickKind = 'macro'
-                } elseif ($prevFlag -eq '--language' -or $prevFlag -eq '--set-language') {
-                    $pickKind = 'language'
-                }
-
-                if ($pickKind) {
-                    $handled = $true
+                if ($prevWords.Count -ge 1 -and -not $wordToComplete.StartsWith('-')) {
                     $cmdExe = if ($cmdName -ieq 'ai') { 'aichat' } else { $rawCmd }
-                    $pickArgs = if ($wordToComplete -ne '') {
-                        @('--pick', $pickKind, $wordToComplete)
-                    } else {
-                        @('--pick', $pickKind)
-                    }
-                    $picked = Invoke-AichatUtf8 -Exe $cmdExe -Arguments $pickArgs
-                    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($picked)) {
-                        $val = ($picked | Select-Object -First 1).Trim()
-                        if ($val -match '\s') {
-                            $val = "`"$val`""
+                    $compRaw = Invoke-AichatUtf8 -Exe $cmdExe -Arguments (@('--complete', "cur:$wordToComplete") + $prevWords)
+                    $compLines = @($compRaw -split '\r?\n' | Where-Object { $_ -ne '' })
+                    if ($compLines.Count -gt 0 -and $compLines[0].StartsWith('picker:')) {
+                        $handled = $true
+                        $pickKind = $compLines[0].Substring(7).Trim()
+                        $pickArgs = if ($wordToComplete -ne '') {
+                            @('--pick', $pickKind, $wordToComplete)
+                        } else {
+                            @('--pick', $pickKind)
                         }
-                        [Microsoft.PowerShell.PSConsoleReadLine]::Replace($replaceStart, $replaceLen, "$val ")
+                        $picked = Invoke-AichatUtf8 -Exe $cmdExe -Arguments $pickArgs
+                        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($picked)) {
+                            $val = ($picked | Select-Object -First 1).Trim()
+                            if ($val -match '\s') {
+                                $val = "`"$val`""
+                            }
+                            [Microsoft.PowerShell.PSConsoleReadLine]::Replace($replaceStart, $replaceLen, "$val ")
+                        }
+                        [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt()
+                    } elseif ($compLines.Count -gt 1 -and $compLines[0] -eq 'list') {
+                        $matches = @(
+                            for ($j = 1; $j -lt $compLines.Count; $j++) {
+                                $val = ($compLines[$j] -split "`t", 2)[0]
+                                if ($val -like "$wordToComplete*") {
+                                    $val
+                                }
+                            }
+                        )
+                        if ($matches.Count -eq 1) {
+                            $handled = $true
+                            $val = $matches[0]
+                            if ($val -match '\s') {
+                                $val = "`"$val`""
+                            }
+                            [Microsoft.PowerShell.PSConsoleReadLine]::Replace($replaceStart, $replaceLen, "$val ")
+                        }
                     }
-                    [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt()
                 }
             }
         }

@@ -20,6 +20,7 @@ _aichat() {
 '--set-default-model[Set and save the default chat model]:MODEL:->models' \
 '--update-models[Update live models for selected provider(s)]:PROVIDER:->providers' \
 '--update-all-models[Update live models for all configured providers]' \
+'--update-model[Update metadata for a configured model]:MODEL:->models' \
 '--delete-model[Delete configured model(s)]:MODEL:->models' \
 '--sync-models[Sync built-in provider models]' \
 '--list-models[List all available chat models]' \
@@ -45,6 +46,7 @@ _aichat() {
 '-a[Start an agent]:AGENT:->agents' \
 '--agent[Start an agent]:AGENT:->agents' \
 '--agent-variable[Set agent variables]' \
+'--update-agent-config[Update agent config.yaml]:AGENT:->agents' \
 '--delete-agent-data[Delete agent data]:AGENT:->agents' \
 '--list-agents[List all agents]' \
 '--rag[Start a RAG]:RAG:->rags' \
@@ -52,11 +54,16 @@ _aichat() {
 '--delete-rag[Delete RAG(s)]:RAG:->rags' \
 '--list-rags[List all RAGs]' \
 '--macro[Execute a macro]:MACRO:->macros' \
+'--add-macro[Create a new macro]:MACRO: ' \
+'--update-macro[Update an existing macro]:MACRO:->macros' \
 '--delete-macro[Delete macro(s)]:MACRO:->macros' \
 '--list-macros[List all macros]' \
+'--config[Interactive config center or help/preset/save-preset/delete-preset/list/get/set/unset]:ACTION:(help preset save-preset delete-preset list get set unset)' \
+'--guide[Built-in zero-doc quick guide & recommendations]:TOPIC:(quickstart providers config repl workflows all)' \
+'--doctor[Diagnose config.yaml syntax, model connectivity, env overrides & external tools]' \
 '--language[Temporarily set display language]:LANG:(en zh auto)' \
 '--set-language[Set and save default display language]:LANG:(en zh auto)' \
-'--completions[Generate shell completion script]:SHELL:(pwsh bash zsh)' \
+'--completions[Generate shell completion script]:SHELL:(pwsh bash zsh fish nu)' \
 '--prompt[Use the system prompt]:PROMPT: ' \
 '*-f[Include files, directories, or URLs]:FILE:_files' \
 '*--file[Include files, directories, or URLs]:FILE:_files' \
@@ -93,41 +100,57 @@ _aichat_tab_complete() {
     local -a words
     words=(${(z)buf})
     if [[ ${#words[@]} -ge 1 && "${words[1]:t}" == "aichat" ]]; then
-        local prev="" query="" replace_len=0
+        local -a prev_words
+        local query="" replace_len=0
         if [[ "${buf}" == *[[:space:]] ]]; then
-            prev="${words[-1]}"
+            prev_words=("${words[@]:1}")
         elif [[ ${#words[@]} -ge 2 ]]; then
-            prev="${words[-2]}"
+            prev_words=("${words[@]:1:-1}")
             query="${words[-1]}"
             replace_len=${#query}
         fi
-        local kind=""
-        case "$prev" in
-            -s|--session|--update-session|--delete-session) kind="session" ;;
-            -m|--model|--set-default-model|--delete-model) kind="model" ;;
-            -r|--role|--update-role|--delete-role) kind="role" ;;
-            -a|--agent|--delete-agent-data) kind="agent" ;;
-            --update-models|--update-provider|--delete-provider) kind="provider" ;;
-            --add-provider) kind="provider-type" ;;
-            --rag|--delete-rag) kind="rag" ;;
-            --macro|--delete-macro) kind="macro" ;;
-            --language|--set-language) kind="language" ;;
-        esac
-        if [[ -n "$kind" ]]; then
-            local picked
-            if [[ -n "$query" ]]; then
-                picked="$(aichat --pick "$kind" "$query")"
-            else
-                picked="$(aichat --pick "$kind")"
-            fi
-            if [[ $? -eq 0 && -n "$picked" ]]; then
-                if (( replace_len > 0 )); then
-                    LBUFFER="${LBUFFER[1,-$((replace_len + 1))]}"
+        if [[ ${#prev_words[@]} -ge 1 && "$query" != -* ]]; then
+            local comp_raw
+            comp_raw="$(aichat --complete "$query" "${prev_words[@]}" 2>/dev/null)"
+            local -a comp_lines
+            comp_lines=(${(f)comp_raw})
+            if [[ ${#comp_lines[@]} -ge 1 && "${comp_lines[1]}" == picker:* ]]; then
+                local kind="${comp_lines[1]#picker:}"
+                local picked
+                if [[ -n "$query" ]]; then
+                    picked="$(aichat --pick "$kind" "$query")"
+                else
+                    picked="$(aichat --pick "$kind")"
                 fi
-                LBUFFER+="${(q)picked} "
+                if [[ $? -eq 0 && -n "$picked" ]]; then
+                    if (( replace_len > 0 )); then
+                        LBUFFER="${LBUFFER[1,-$((replace_len + 1))]}"
+                    fi
+                    LBUFFER+="${(q)picked} "
+                fi
+                zle reset-prompt
+                return
+            elif [[ ${#comp_lines[@]} -ge 2 && "${comp_lines[1]}" == "list" ]]; then
+                local -a vals
+                local entry val
+                for entry in "${comp_lines[@]:1}"; do
+                    val="${entry%%$'\t'*}"
+                    if [[ -z "$query" || "$val" == "$query"* ]]; then
+                        vals+=("$val")
+                    fi
+                done
+                if (( ${#vals[@]} == 1 )); then
+                    if (( replace_len > 0 )); then
+                        LBUFFER="${LBUFFER[1,-$((replace_len + 1))]}"
+                    fi
+                    LBUFFER+="${(q)vals[1]} "
+                    zle reset-prompt
+                    return
+                elif (( ${#vals[@]} > 1 )); then
+                    compadd -Q -S ' ' -a vals
+                    return
+                fi
             fi
-            zle reset-prompt
-            return
         fi
     fi
     zle expand-or-complete

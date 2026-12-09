@@ -25,15 +25,19 @@ cargo build --release      # binary: target/release/aichat
 ## Quick Start
 
 ```sh
+aichat --guide               # built-in zero-doc quick guide & recommendations
 aichat --add-provider        # interactive: add an API provider and its models
 aichat --set-default-model   # interactive: pick and persist the default chat model
+aichat --config              # interactive: config center (with live hints & presets)
+aichat --config help         # view --config usage, setting effects & recommendations
+aichat --doctor              # diagnose config syntax, model connectivity, env & tools
 aichat --language zh         # switch the UI language for this run (en, zh, auto)
 aichat                       # start the Chat-REPL
 aichat -e "find files larger than 100MB"   # Shell Assistant
 aichat -f src/ Cargo.toml -- "review this crate"
 ```
 
-Every selection flag (`--model`, `--role`, `--session`, `--agent`, `--rag`, `--macro`) opens an interactive fuzzy picker when its value is omitted.
+Every selection flag (`--model`, `--role`, `--session`, `--agent`, `--rag`, `--macro`, `--config`) opens an interactive fuzzy picker or menu when its value is omitted.
 
 ## Features
 
@@ -59,26 +63,45 @@ The whole interface — CLI help, REPL command list, pickers, prompts and error 
 
 Resolution order: `--language` > `AICHAT_LANGUAGE` > `language` in `config.yaml` > English. Accepted values: `en`, `zh`, `auto` (plus aliases such as `zh-CN`, `English`, `中文`).
 
-### Interactive Fuzzy Picker
+### Interactive Fuzzy Picker & Progressive Tab Completion
 
-A built-in terminal picker (no external dependency) powers every interactive selection:
+A built-in terminal picker (no external dependency) and multi-level Tab completion engine power interactive selection:
 
 - Fuzzy matching over names, plus name/content search modes and a preview pane
-- Used by `--model`, `--role`, `--session`, `--agent`, `--rag`, `--macro` and all `--add-*` / `--update-*` / `--delete-*` flows
-- Exposed to shell completion through the hidden `--pick <kind> [query]` flag, so pressing <kbd>Tab</kbd> in a completion-aware shell opens the same picker
+- Progressive multi-level `<Tab>` completion (`aichat --config help <Tab>`, `--config set <key> <Tab>`, `--config preset <Tab>`) with smart routing (`auto` shows inline lists for short options and preview pickers for large/complex lists)
+- Toggleable at runtime via `multi_level_completion` (`true`/`false`, default `true`) and `completion_picker` (`auto`/`always`/`never`)
+
+### Built-in Guide, Diagnostics & Unified Configuration Center
+
+Manage every `config.yaml` option from the CLI or REPL — with built-in effect explanations, recommended values, custom presets, and one-command diagnostics. All writes are atomic and **preserve YAML comments**.
+
+| Command | Description |
+| --- | --- |
+| `aichat --guide [TOPIC]` | Built-in zero-doc handbook (`quickstart`, `providers`, `config`, `repl`, `workflows`, `all`) |
+| `aichat --doctor` | One-command health check (`config.yaml` syntax, default model connectivity, `AICHAT_*` env overrides, `pdftotext`/`pandoc`/editor) |
+| `aichat --config` | Interactive categorized config center (fuzzy search, live effect/recommendation hints, presets & map editor) |
+| `aichat --config help [GROUP\|KEY\|all]` | Show `--config` usage, recommended presets, or detailed effect & recommendation for any group/key |
+| `aichat --config preset [NAME]` | Preview and one-click apply built-in (`daily`, `coding`, `session`, `pipe`) or custom presets |
+| `aichat --config save-preset [NAME]` | Save your current settings (modified-only, multi-select, or full snapshot) as a reusable preset |
+| `aichat --config delete-preset [NAME]` | Delete saved custom preset(s) |
+| `aichat --config list [GROUP]` | List current values across all 8 groups (highlights active `AICHAT_*` env overrides) |
+| `aichat --config get <KEY>` | Read a single setting (supports `<map>.<subkey>`, e.g. `document_loaders.pdf`) |
+| `aichat --config set <KEY> <VALUE>` | Persist any scalar or map entry (`--config set document_loaders.pdf 'pdftotext $1 -'`) |
+| `aichat --config unset <KEY>` | Reset a setting back to default / `null` or remove a map entry |
 
 ### Provider & Model Management
 
-Full CRUD from the command line — no manual YAML editing required. All config writes are atomic and **preserve your YAML comments**.
+Full CRUD from the command line — no manual YAML editing required. Interactive deletions include a confirmation prompt, and all config writes are atomic and **preserve your YAML comments**.
 
 | Command | Description |
 | --- | --- |
 | `--add-provider [TYPE]` | Add a provider and its models (interactive; can fetch live model lists) |
-| `--update-provider [PROVIDER]` | Update name, `api_base`, `api_key` or models |
+| `--update-provider [PROVIDER]` | Update name, `api_base`, `api_key`, proxy/timeout (`extra`), platform fields (`organization_id`, Vertex AI, Bedrock) or models |
 | `--delete-provider [PROVIDER]` | Delete provider(s) and their models |
 | `--list-providers` | List configured provider names |
 | `--update-models [PROVIDER]` | Pull live models for a provider and merge them, keeping custom settings |
 | `--update-all-models` | Same, for every configured provider |
+| `--update-model [MODEL]` | Edit per-model metadata (`type`, `real_name`, `max_input_tokens`, `max_output_tokens`, vision, function calling, pricing) |
 | `--delete-model [MODEL]` | Delete configured model(s) |
 | `--set-default-model [MODEL]` | Set and save the default chat model |
 | `--list-models` | List all available chat models |
@@ -98,10 +121,11 @@ An interactive Chat-REPL with tab autocompletion (commands, models, roles, sessi
 
 | Command | Description |
 | --- | --- |
-| `.help` / `.info` | Show the help guide / system and config info |
+| `.help` / `.guide [topic]` / `.info` | Show help / built-in quick guide / system and config info |
+| `.config [help\|preset\|save-preset\|delete-preset\|list\|get\|set\|unset]` | Interactive config center or direct persistent config commands |
 | `.edit config` | Open the configuration file in your editor |
-| `.model <name>` | Switch the LLM model |
-| `.prompt <text>` / `.role <name>` | Set a temporary role / create or switch role |
+| `.model [name]` | Switch the LLM model (opens fuzzy picker if omitted) |
+| `.prompt <text>` / `.role [name]` | Set a temporary role / create or switch role (picker if omitted) |
 | `.info role` `.edit role` `.save role` `.exit role` | Inspect, edit, save or leave the active role |
 | `.session [name]` | Start or switch to a session |
 | `.empty session` `.compress session` `.clear` | Clear, summarize or wipe session messages |
@@ -109,14 +133,14 @@ An interactive Chat-REPL with tab autocompletion (commands, models, roles, sessi
 | `.undo` | Undo the last turn and put its prompt back into the input box |
 | `.rewind` | Rewind the session to an earlier turn (interactive picker with preview) |
 | `.continue` `.retry` | Continue or regenerate the last response |
-| `.agent <name> [session] [key=value]...` | Use an agent, optionally with variables |
+| `.agent [name] [session] [key=value]...` | Use an agent (picker if omitted), optionally with variables |
 | `.starter` `.edit agent-config` `.info agent` `.exit agent` | Agent starters, config, info and exit |
 | `.rag [name]` `.edit rag-docs` `.rebuild rag` `.sources rag` `.info rag` `.exit rag` | Manage the RAG knowledge base |
-| `.macro <name> [text]` | Create or execute a macro |
+| `.macro [name] [text]` | Create or execute a macro (picker if omitted) |
 | `.file <file\|dir\|url\|cmd\|loader:resource\|%%>... [-- text]` | Attach inputs and ask in one go |
 | `.copy` | Copy the last response to the clipboard |
-| `.set <key> <value>` | Change runtime settings (`temperature`, `top_p`, `use_tools`, `max_output_tokens`, `save_session`, `compress_threshold`, `rag_reranker_model`, `rag_top_k`, `dry_run`, `function_calling`, `stream`, `save`, `highlight`, `language`) |
-| `.delete <role\|session\|rag\|macro\|agent-data>` | Delete stored data |
+| `.set [--save] [key] [value]` | Change runtime settings (all 30+ settings; add `--save` to persist to `config.yaml`; omit args for interactive picker; `keybindings`/`editor` hot-reload) |
+| `.delete <role\|session\|rag\|macro\|agent-data>` | Delete stored data (with confirmation) |
 | `.exit` | Exit the REPL |
 
 Type `:::` to start multi-line editing and `:::` again to finish it.
@@ -166,7 +190,7 @@ Customize roles to tailor LLM behavior, enhancing interaction efficiency and boo
 
 > A role consists of a prompt and model configuration.
 
-Manage roles from the CLI: `--role [ROLE]`, `--add-role <ROLE> <TEXT>`, `--update-role [ROLE]`, `--delete-role [ROLE]`, `--list-roles`.
+Manage roles from the CLI: `--role [ROLE]`, `--add-role [ROLE] [TEXT]` (interactive wizard with metadata when omitted), `--update-role [ROLE]` (edit prompt & frontmatter metadata), `--delete-role [ROLE]`, `--list-roles`.
 
 ### Session
 
@@ -187,7 +211,7 @@ Streamline repetitive tasks by combining a series of REPL commands into a custom
 
 ![aichat-macro](https://github.com/user-attachments/assets/23c2a08f-5bd7-4bf3-817c-c484aa74a651)
 
-CLI: `--macro [MACRO]`, `--delete-macro`, `--list-macros`.
+CLI: `--macro [MACRO]`, `--add-macro [MACRO]`, `--update-macro [MACRO]`, `--delete-macro [MACRO]`, `--list-macros`.
 
 ### RAG
 
@@ -217,7 +241,7 @@ AI Agent = Instructions (Prompt) + Tools (Function Callings) + Documents (RAG).
 
 ![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
 
-CLI: `--agent/-a [AGENT]`, `--agent-variable <NAME> <VALUE>`, `--delete-agent-data`, `--list-agents`.
+CLI: `--agent/-a [AGENT]`, `--agent-variable <NAME> <VALUE>`, `--update-agent-config [AGENT]`, `--delete-agent-data [AGENT]`, `--list-agents`.
 
 ### Local Server Capabilities
 
@@ -277,32 +301,54 @@ Set `theme: light` or `theme: dark` in `config.yaml` (or `AICHAT_THEME`). When u
 
 ## Shell Completions
 
-```sh
-aichat --completions bash   # also: zsh, pwsh
+`aichat --completions <shell>` **prints** the completion script to stdout (it does not modify your shell config automatically). Evaluate or save its output in your shell profile to enable `<Tab>` autocompletion — including **multi-level subcommand completion** (e.g. `aichat --config help <Tab>`, `aichat --config set <key> <Tab>`) and **fuzzy picker integration**:
+
+```powershell
+# PowerShell (add to your $PROFILE, AFTER any PSReadLine / PSFzf Tab bindings)
+Invoke-Expression (& aichat --completions pwsh | Out-String)
 ```
 
-Completion scripts live in `scripts/completions/` (bash, zsh, fish, Nushell, PowerShell). In PowerShell and zsh, pressing <kbd>Tab</kbd> on a selection flag opens AIChat's interactive picker and inserts the chosen value.
+```sh
+# Bash (add to ~/.bashrc)
+eval "$(aichat --completions bash)"
+
+# Zsh (add to ~/.zshrc)
+eval "$(aichat --completions zsh)"
+
+# Fish (save once)
+aichat --completions fish > ~/.config/fish/completions/aichat.fish
+
+# Nushell (save and source in config.nu)
+aichat --completions nu | save -f ~/.config/nushell/aichat-completions.nu
+```
+
+- **Important for PowerShell users with `PSFzf` / `MenuComplete`:** place the `Invoke-Expression` line **after** `Set-PSReadLineKeyHandler -Key Tab` in `$PROFILE` if you want `<Tab>` to open AIChat's built-in preview fuzzy picker directly (it still delegates non-AIChat commands back to `Invoke-FzfTabCompletion` / `MenuComplete`). Even if placed earlier, multi-level list completion works seamlessly inside `PSFzf` / `MenuComplete`.
+- **Important if building from source:** make sure the `aichat` binary in your `$PATH` is the same newly built binary used in `--completions` (avoid mixing an older Scoop/Homebrew binary in `$PATH` with a newer `target/release/aichat`).
+- **Dynamic completion tuning (no script reload required):**
+  - `aichat --config set multi_level_completion true|false` — enable/disable multi-level `<Tab>` completion (default: `true`)
+  - `aichat --config set completion_picker auto|always|never` — control when `<Tab>` opens the full-screen fuzzy picker vs. inline list (default: `auto`)
 
 ## CLI Reference
 
 | Group | Options |
 | --- | --- |
-| Model | `-m/--model`, `--set-default-model`, `--update-models`, `--update-all-models`, `--delete-model`, `--sync-models`, `--list-models` |
+| Model | `-m/--model`, `--set-default-model`, `--update-models`, `--update-all-models`, `--update-model`, `--delete-model`, `--sync-models`, `--list-models` |
 | Provider | `--add-provider`, `--update-provider`, `--delete-provider`, `--list-providers` |
 | Session | `-s/--session`, `--temp-session` (`--ts`), `--empty-session`, `--save-session`, `--update-session`, `--delete-session`, `--list-sessions` |
-| Role | `-r/--role`, `--add-role <ROLE> <TEXT>`, `--update-role`, `--delete-role`, `--list-roles` |
-| Agent | `-a/--agent`, `--agent-variable <NAME> <VALUE>`, `--delete-agent-data`, `--list-agents` |
+| Role | `-r/--role`, `--add-role [ROLE] [TEXT]`, `--update-role`, `--delete-role`, `--list-roles` |
+| Agent | `-a/--agent`, `--agent-variable <NAME> <VALUE>`, `--update-agent-config`, `--delete-agent-data`, `--list-agents` |
 | RAG | `--rag`, `--rebuild-rag`, `--delete-rag`, `--list-rags` |
-| Macro | `--macro`, `--delete-macro`, `--list-macros` |
-| General | `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
+| Macro | `--macro`, `--add-macro`, `--update-macro`, `--delete-macro`, `--list-macros` |
+| General | `--config [ARGS]`, `--guide [TOPIC]`, `--doctor`, `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
 
-Run `aichat --help` (or `aichat --language zh --help`) for the grouped, localized help.
+Run `aichat --help` (or `aichat --language zh --help`) for grouped, localized help, `aichat --guide` for the built-in quick handbook, or `aichat --config help` for detailed configuration recommendations.
 
 ## Configuration
 
+- **First-run setup:** when no `config.yaml` exists, AIChat launches an interactive wizard to add your first provider & models, choose the default UI language, and optionally apply the `daily` recommended preset.
 - **Config file:** `~/.config/aichat/config.yaml` (override with `AICHAT_CONFIG_FILE` / `AICHAT_CONFIG_DIR`); see [`config.example.yaml`](./config.example.yaml) and [`config.agent.example.yaml`](./config.agent.example.yaml).
-- **Environment variables:** every config key has an `AICHAT_<KEY>` counterpart (e.g. `AICHAT_MODEL`, `AICHAT_LANGUAGE`, `AICHAT_THEME`, `AICHAT_SERVE_ADDR`).
-- **Other locations:** roles, sessions, RAGs, macros, agents and functions each have their own directory under the config dir.
+- **Environment variables:** every config key has an `AICHAT_<KEY>` counterpart (e.g. `AICHAT_MODEL`, `AICHAT_LANGUAGE`, `AICHAT_THEME`, `AICHAT_SERVE_ADDR`). Run `aichat --doctor` to inspect active overrides.
+- **Other locations:** `roles/`, `sessions/`, `rags/`, `macros/`, `presets/`, `agents/` and `functions/` each have their own directory under the config dir.
 - **Model metadata:** `--sync-models` refreshes built-in models from `sync_models_url`.
 
 ## Development

@@ -39,14 +39,60 @@ async fn main() -> Result<()> {
     load_env_file()?;
     i18n::init_startup_lang();
     let cli = Cli::parse_localized();
+    if let Some(ref lang) = cli.language {
+        match resolve_lang_value(lang) {
+            Ok(resolved) => set_lang(resolved),
+            Err(err) => {
+                render_error(err);
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(shell) = &cli.completions {
         print_completions(shell)?;
         return Ok(());
     }
+    if let Some(topic) = &cli.guide {
+        if let Err(err) = crate::config::print_guide(topic.as_deref()) {
+            render_error(err);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if cli.doctor {
+        let abort_signal = create_abort_signal();
+        if let Err(err) = crate::config::run_doctor(abort_signal).await {
+            render_error(err);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if (!cli.complete.is_empty() || !cli.complete_list.is_empty()) && !Config::config_file().exists()
+    {
+        let fallback = Config::default();
+        handle_cli_completion(&fallback, &cli.complete, &cli.complete_list);
+        return Ok(());
+    }
+    if let Some(config_args) = &cli.config {
+        if matches!(config_args.first().map(|s| s.as_str()), Some("help" | "?"))
+            && !Config::config_file().exists()
+        {
+            let target = config_args.get(1).map(|s| s.as_str());
+            if let Err(err) = crate::config::print_config_help(&Config::default(), target) {
+                render_error(err);
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     let info_flag = cli.info
+        || cli.config.is_some()
+        || cli.guide.is_some()
+        || cli.doctor
         || cli.sync_models
         || cli.update_models.is_some()
         || cli.update_all_models
+        || cli.update_model.is_some()
         || cli.delete_model.is_some()
         || cli.set_default_model.is_some()
         || cli.add_provider.is_some()
@@ -55,14 +101,19 @@ async fn main() -> Result<()> {
         || cli.list_providers
         || cli.update_session.is_some()
         || cli.delete_session.is_some()
-        || !cli.add_role.is_empty()
+        || cli.add_role.is_some()
         || cli.update_role.is_some()
         || cli.delete_role.is_some()
+        || cli.update_agent_config.is_some()
         || cli.delete_agent_data.is_some()
         || cli.delete_rag.is_some()
+        || cli.add_macro.is_some()
+        || cli.update_macro.is_some()
         || cli.delete_macro.is_some()
         || cli.set_language.is_some()
         || !cli.pick.is_empty()
+        || !cli.complete.is_empty()
+        || !cli.complete_list.is_empty()
         || cli.list_models
         || cli.list_roles
         || cli.list_agents
@@ -102,6 +153,11 @@ async fn main() -> Result<()> {
 async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result<()> {
     let abort_signal = create_abort_signal();
 
+    if !cli.complete.is_empty() || !cli.complete_list.is_empty() {
+        handle_cli_completion(&config.read(), &cli.complete, &cli.complete_list);
+        return Ok(());
+    }
+
     if !cli.pick.is_empty() {
         let kind = &cli.pick[0];
         let query = cli.pick.get(1).map(|s| s.as_str());
@@ -125,6 +181,10 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     let mut handled_management_cmd = false;
     let mut reload_config = false;
 
+    if let Some(config_args) = &cli.config {
+        Config::config_command(&config, config_args)?;
+        handled_management_cmd = true;
+    }
     if let Some(lang_arg) = &cli.set_language {
         Config::set_default_language(lang_arg.as_deref())?;
         handled_management_cmd = true;
@@ -156,6 +216,11 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         reload_config = true;
         handled_management_cmd = true;
     }
+    if let Some(model_arg) = &cli.update_model {
+        Config::update_model(&config, model_arg.as_deref())?;
+        reload_config = true;
+        handled_management_cmd = true;
+    }
     if let Some(model_arg) = &cli.delete_model {
         Config::delete_models(&config, model_arg.as_deref())?;
         reload_config = true;
@@ -180,8 +245,8 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         Config::update_session(&config, session_arg.as_deref())?;
         handled_management_cmd = true;
     }
-    if !cli.add_role.is_empty() {
-        Config::add_role(&cli.add_role[0], &cli.add_role[1])?;
+    if let Some(role_args) = &cli.add_role {
+        config.read().add_role_cli(role_args)?;
         handled_management_cmd = true;
     }
     if let Some(role_arg) = &cli.update_role {
@@ -192,12 +257,24 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         Config::delete_role(role_arg.as_deref())?;
         handled_management_cmd = true;
     }
+    if let Some(agent_arg) = &cli.update_agent_config {
+        Config::update_agent_config(&config, agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
     if let Some(agent_arg) = &cli.delete_agent_data {
         Config::delete_agent_data(agent_arg.as_deref())?;
         handled_management_cmd = true;
     }
     if let Some(rag_arg) = &cli.delete_rag {
         Config::delete_rag(rag_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(macro_arg) = &cli.add_macro {
+        config.read().add_macro(macro_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(macro_arg) = &cli.update_macro {
+        config.read().update_macro(macro_arg.as_deref())?;
         handled_management_cmd = true;
     }
     if let Some(macro_arg) = &cli.delete_macro {
@@ -569,15 +646,42 @@ async fn create_input(
     Ok(input)
 }
 
+fn handle_cli_completion(config: &Config, complete_args: &[String], complete_list_args: &[String]) {
+    if !complete_args.is_empty() {
+        let (force_list, rest) = if complete_args[0] == "@list" {
+            (true, &complete_args[1..])
+        } else {
+            (false, complete_args)
+        };
+        let Some(raw_cur) = rest.first() else {
+            return;
+        };
+        let cur = raw_cur.strip_prefix("cur:").unwrap_or(raw_cur.as_str());
+        let prev = &rest[1..];
+        let outcome = crate::config::resolve_cli_completion(config, prev, cur, force_list);
+        print!("{}", outcome.format_protocol());
+    } else if let Some(raw_cur) = complete_list_args.first() {
+        let cur = raw_cur.strip_prefix("cur:").unwrap_or(raw_cur.as_str());
+        let prev = &complete_list_args[1..];
+        let outcome = crate::config::resolve_cli_completion(config, prev, cur, true);
+        let out = outcome.format_plain_values();
+        if !out.is_empty() {
+            println!("{out}");
+        }
+    }
+}
+
 fn print_completions(shell: &str) -> Result<()> {
     let script = match shell.to_ascii_lowercase().as_str() {
         "pwsh" | "powershell" => include_str!("../scripts/completions/aichat.ps1"),
         "bash" => include_str!("../scripts/completions/aichat.bash"),
         "zsh" => include_str!("../scripts/completions/aichat.zsh"),
+        "fish" => include_str!("../scripts/completions/aichat.fish"),
+        "nu" | "nushell" => include_str!("../scripts/completions/aichat.nu"),
         _ => bail!(
             "{} '{shell}'. {}",
             tr("Unsupported shell", "不支持的 Shell 类型"),
-            tr("Supported: pwsh, bash, zsh", "支持：pwsh, bash, zsh")
+            tr("Supported: pwsh, bash, zsh, fish, nu", "支持：pwsh, bash, zsh, fish, nu")
         ),
     };
     print!("{script}");

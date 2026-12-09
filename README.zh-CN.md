@@ -25,15 +25,19 @@ cargo build --release      # 产物：target/release/aichat
 ## 快速开始
 
 ```sh
+aichat --guide               # 查看内置免查文档速查指南与推荐配置
 aichat --add-provider        # 交互式添加模型供应商及其模型
 aichat --set-default-model   # 交互式选择并保存默认对话模型
+aichat --config              # 打开交互式配置中心（带效果说明、推荐值与预设）
+aichat --config help         # 查看 --config 用法、各配置项效果与推荐设置
+aichat --doctor              # 一键诊断 config.yaml 语法、模型连通性、环境变量与外部依赖
 aichat --language zh         # 本次运行切换界面语言（en、zh、auto）
 aichat                       # 启动 Chat-REPL 交互模式
 aichat -e "找出大于 100MB 的文件"   # Shell 助手
 aichat -f src/ Cargo.toml -- "审查这个 crate"
 ```
 
-所有选择型参数（`--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro`）在省略取值时都会进入交互式模糊选择器。
+所有选择型参数（`--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro`、`--config`）在省略取值时都会进入交互式模糊选择器或配置菜单。
 
 ## 功能特性
 
@@ -59,26 +63,45 @@ aichat -f src/ Cargo.toml -- "审查这个 crate"
 
 优先级：`--language` > `AICHAT_LANGUAGE` > `config.yaml` 中的 `language` > 英文。支持取值：`en`、`zh`、`auto`（以及 `zh-CN`、`English`、`中文` 等别名）。
 
-### 内置模糊选择器
+### 内置模糊选择器与多级 Tab 补全
 
-交互式选择由内置终端选择器完成，无需外部依赖：
+内置终端选择器（零外部依赖）与多级上下文补全引擎驱动所有交互选择：
 
-- 支持名称模糊匹配、名称/内容搜索模式切换与预览面板
-- 驱动 `--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro` 以及所有 `--add-*` / `--update-*` / `--delete-*` 流程
-- 通过隐藏参数 `--pick <kind> [query]` 暴露给 Shell 补全，因此在支持补全的 Shell 中按 <kbd>Tab</kbd> 即可唤起同一个选择器
+- 支持名称模糊匹配、名称/内容搜索模式切换与实时预览面板
+- 支持渐进式多级 `<Tab>` 补全（如 `aichat --config help <Tab>`、`--config set <键> <Tab>`、`--config preset <Tab>`），默认按候选规模智能路由（短列表行内秒出、模型/配置项自动唤起带预览的模糊选择器）
+- 可通过 `multi_level_completion`（`true`/`false`，默认开启）与 `completion_picker`（`auto`/`always`/`never`）随时动态调整
+
+### 内置指南、诊断工具与统一配置中心
+
+无需手改 `config.yaml`，也不必频繁翻查外部文档——命令行与 REPL 均内置了配置效果说明、推荐值、自定义预设与一键诊断。所有配置写入均为原子操作，并且**完整保留 YAML 注释**。
+
+| 命令 | 说明 |
+| --- | --- |
+| `aichat --guide [TOPIC]` | 内置免查文档速查手册（可选主题：`quickstart`、`providers`、`config`、`repl`、`workflows`、`all`） |
+| `aichat --doctor` | 一键诊断 `config.yaml` 语法、默认模型连通性、`AICHAT_*` 环境变量覆盖与 `pdftotext`/`pandoc`/编辑器可用性 |
+| `aichat --config` | 交互式分类配置中心（模糊搜索、实时展示效果/推荐值、预设管理与 Map 编辑器） |
+| `aichat --config help [分组\|键\|all]` | 查看 `--config` 用法、推荐配置方案，或指定分组/单项的效果与推荐设置 |
+| `aichat --config preset [方案名]` | 预览并一键应用内置（`daily`、`coding`、`session`、`pipe`）或自定义预设方案 |
+| `aichat --config save-preset [方案名]` | 将当前配置（仅修改项、多选自定义或全量快照）保存为可复用的预设方案 |
+| `aichat --config delete-preset [方案名]` | 删除已保存的自定义预设方案 |
+| `aichat --config list [分组]` | 列出 8 大分组的当前配置值（自动标注被 `AICHAT_*` 环境变量覆盖的项） |
+| `aichat --config get <键>` | 查看单个配置项（Map 支持 `<键>.<子键>`，如 `document_loaders.pdf`） |
+| `aichat --config set <键> <值>` | 持久化修改任意配置或 Map 条目（如 `--config set document_loaders.pdf 'pdftotext $1 -'`） |
+| `aichat --config unset <键>` | 将配置项恢复默认值 / `null`，或删除指定 Map 条目 |
 
 ### 供应商与模型管理
 
-命令行即可完成全部增删改查，无需手改 YAML。所有配置写入均为原子操作，并且**保留 YAML 注释**。
+命令行即可完成全部增删改查，无需手改 YAML。交互式删除自带二次确认，所有配置写入均为原子操作，并且**保留 YAML 注释**。
 
 | 命令 | 说明 |
 | --- | --- |
 | `--add-provider [TYPE]` | 添加供应商及其模型（交互式，可自动拉取模型列表） |
-| `--update-provider [PROVIDER]` | 更新名称、`api_base`、`api_key` 或模型 |
+| `--update-provider [PROVIDER]` | 更新名称、`api_base`、`api_key`、代理/超时（`extra`）、平台专属字段（`organization_id`、Vertex AI、Bedrock）或模型 |
 | `--delete-provider [PROVIDER]` | 删除供应商及其模型 |
 | `--list-providers` | 列出已配置的供应商名称 |
 | `--update-models [PROVIDER]` | 拉取指定供应商的线上模型并智能合并，保留自定义配置 |
 | `--update-all-models` | 对所有已配置供应商执行同样操作 |
+| `--update-model [MODEL]` | 微调单个模型元数据（`type`、`real_name`、上下文长度、最大输出、视觉、工具调用、价格） |
 | `--delete-model [MODEL]` | 删除已配置的模型 |
 | `--set-default-model [MODEL]` | 设置并保存默认对话模型 |
 | `--list-models` | 列出所有可用对话模型 |
@@ -98,10 +121,11 @@ aichat -f src/ Cargo.toml -- "审查这个 crate"
 
 | 命令 | 说明 |
 | --- | --- |
-| `.help` / `.info` | 显示帮助 / 显示系统与配置信息 |
+| `.help` / `.guide [主题]` / `.info` | 显示帮助 / 内置速查指南 / 系统与配置信息 |
+| `.config [help\|preset\|save-preset\|delete-preset\|list\|get\|set\|unset]` | 打开交互式配置中心或直接读写持久化配置 |
 | `.edit config` | 用外部编辑器修改配置文件 |
-| `.model <name>` | 切换当前 LLM 模型 |
-| `.prompt <text>` / `.role <name>` | 设置临时角色 / 创建或切换角色 |
+| `.model [name]` | 切换当前 LLM 模型（省略参数则弹出模糊选择器） |
+| `.prompt <text>` / `.role [name]` | 设置临时角色 / 创建或切换角色（省略参数则模糊选择） |
 | `.info role` `.edit role` `.save role` `.exit role` | 查看、编辑、保存、退出当前角色 |
 | `.session [name]` | 开启或切换会话 |
 | `.empty session` `.compress session` `.clear` | 清空、压缩、清空整个会话 |
@@ -109,14 +133,14 @@ aichat -f src/ Cargo.toml -- "审查这个 crate"
 | `.undo` | 撤销上一轮对话，并将问题填回编辑框 |
 | `.rewind` | 回退到更早的某一轮对话（带预览的交互选择器） |
 | `.continue` `.retry` | 继续生成 / 重新生成上一条回复 |
-| `.agent <name> [session] [key=value]...` | 启用智能体，可传入变量 |
+| `.agent [name] [session] [key=value]...` | 启用智能体（省略参数则模糊选择），可传入变量 |
 | `.starter` `.edit agent-config` `.info agent` `.exit agent` | 智能体开场白、配置、信息与退出 |
 | `.rag [name]` `.edit rag-docs` `.rebuild rag` `.sources rag` `.info rag` `.exit rag` | 管理 RAG 知识库 |
-| `.macro <name> [text]` | 创建或执行宏 |
+| `.macro [name] [text]` | 创建或执行宏（省略参数则模糊选择） |
 | `.file <file\|dir\|url\|cmd\|loader:resource\|%%>... [-- text]` | 附加输入内容并直接提问 |
 | `.copy` | 复制上一条回复到剪贴板 |
-| `.set <key> <value>` | 修改运行时设置（`temperature`、`top_p`、`use_tools`、`max_output_tokens`、`save_session`、`compress_threshold`、`rag_reranker_model`、`rag_top_k`、`dry_run`、`function_calling`、`stream`、`save`、`highlight`、`language`） |
-| `.delete <role\|session\|rag\|macro\|agent-data>` | 删除已保存的数据 |
+| `.set [--save] [key] [value]` | 修改运行时设置（支持 30+ 配置项；加 `--save` 同步保存到 `config.yaml`；省略参数进入模糊选择；`keybindings`/`editor` 即时热生效） |
+| `.delete <role\|session\|rag\|macro\|agent-data>` | 删除已保存的数据（带二次确认） |
 | `.exit` | 退出 REPL |
 
 输入 `:::` 开始多行编辑，再次输入 `:::` 结束。
@@ -166,7 +190,7 @@ echo 'source /path/to/aichat/scripts/shell-integration/integration.bash' >> ~/.b
 
 > 角色由提示词与模型配置组成。
 
-命令行管理：`--role [ROLE]`、`--add-role <ROLE> <TEXT>`、`--update-role [ROLE]`、`--delete-role [ROLE]`、`--list-roles`。
+命令行管理：`--role [ROLE]`、`--add-role [ROLE] [TEXT]`（省略参数进入交互式创建并支持配置元数据）、`--update-role [ROLE]`（支持编辑提示词与 frontmatter 元数据）、`--delete-role [ROLE]`、`--list-roles`。
 
 ### 会话（Session）
 
@@ -187,7 +211,7 @@ echo 'source /path/to/aichat/scripts/shell-integration/integration.bash' >> ~/.b
 
 ![aichat-macro](https://github.com/user-attachments/assets/23c2a08f-5bd7-4bf3-817c-c484aa74a651)
 
-命令行：`--macro [MACRO]`、`--delete-macro`、`--list-macros`。
+命令行：`--macro [MACRO]`、`--add-macro [MACRO]`、`--update-macro [MACRO]`、`--delete-macro [MACRO]`、`--list-macros`。
 
 ### RAG 知识库
 
@@ -217,7 +241,7 @@ AI Agent = 指令（Prompt）+ 工具（Function Callings）+ 文档（RAG）。
 
 ![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
 
-命令行：`--agent/-a [AGENT]`、`--agent-variable <NAME> <VALUE>`、`--delete-agent-data`、`--list-agents`。
+命令行：`--agent/-a [AGENT]`、`--agent-variable <NAME> <VALUE>`、`--update-agent-config [AGENT]`、`--delete-agent-data [AGENT]`、`--list-agents`。
 
 ### 本地服务能力
 
@@ -277,32 +301,54 @@ AIChat 支持深色与浅色主题，用于高亮回复文本与代码块。
 
 ## Shell 自动补全
 
-```sh
-aichat --completions bash   # 还支持：zsh、pwsh
+`aichat --completions <shell>` 的作用是**向标准输出打印对应 Shell 的补全脚本代码**（不会自动修改你的系统配置文件，因此直接运行会在终端看到一段脚本源码）。将其通过 `eval` / `Invoke-Expression` 加载进 Shell 配置文件后，即可在命令行中启用 `<Tab>` 自动补全——支持**多级参数补全**（如 `aichat --config help <Tab>`、`aichat --config set <键> <Tab>`）与**内置模糊选择器联动**：
+
+```powershell
+# PowerShell（加入 $PROFILE；建议放在 PSReadLine / PSFzf 的 Tab 绑定之后）
+Invoke-Expression (& aichat --completions pwsh | Out-String)
 ```
 
-补全脚本位于 `scripts/completions/`（bash、zsh、fish、Nushell、PowerShell）。在 PowerShell 与 zsh 中，对选择型参数按 <kbd>Tab</kbd> 会唤起 AIChat 的交互式选择器并填入所选值。
+```sh
+# Bash（加入 ~/.bashrc）
+eval "$(aichat --completions bash)"
+
+# Zsh（加入 ~/.zshrc）
+eval "$(aichat --completions zsh)"
+
+# Fish（执行一次写入补全目录即可）
+aichat --completions fish > ~/.config/fish/completions/aichat.fish
+
+# Nushell（保存后在 config.nu 中 source）
+aichat --completions nu | save -f ~/.config/nushell/aichat-completions.nu
+```
+
+- **PowerShell + `PSFzf` / `MenuComplete` 提示：** 将 `Invoke-Expression` 一行放在 `$PROFILE` 中其他 `Set-PSReadLineKeyHandler -Key Tab`（如 `PSFzf`）**之后**，即可在按 `<Tab>` 时直接唤起 AIChat 带实时预览的模糊选择器（其他命令会自动回退给 `Invoke-FzfTabCompletion` / `MenuComplete`）；即使放在前面，多级补全列表也会正常接入 `PSFzf` / `MenuComplete`。
+- **源码构建提示：** 请确保 `$PATH` 中的 `aichat` 与 `--completions` 调用的是同一份最新编译产物（避免 `$PATH` 里仍指向旧版 Scoop/Homebrew 二进制导致补全协议不匹配）。
+- **动态调整补全行为（无需重新加载补全脚本，改完即生效）：**
+  - `aichat --config set multi_level_completion true|false` — 开关多级 `<Tab>` 补全（默认 `true`）
+  - `aichat --config set completion_picker auto|always|never` — 切换模糊选择器策略：`auto` 智能路由 / `always` 优先选择器 / `never` 仅行内列表（默认 `auto`）
 
 ## 命令行参数速查
 
 | 分组 | 参数 |
 | --- | --- |
-| 模型 | `-m/--model`、`--set-default-model`、`--update-models`、`--update-all-models`、`--delete-model`、`--sync-models`、`--list-models` |
+| 模型 | `-m/--model`、`--set-default-model`、`--update-models`、`--update-all-models`、`--update-model`、`--delete-model`、`--sync-models`、`--list-models` |
 | 供应商 | `--add-provider`、`--update-provider`、`--delete-provider`、`--list-providers` |
 | 会话 | `-s/--session`、`--temp-session`（`--ts`）、`--empty-session`、`--save-session`、`--update-session`、`--delete-session`、`--list-sessions` |
-| 角色 | `-r/--role`、`--add-role <ROLE> <TEXT>`、`--update-role`、`--delete-role`、`--list-roles` |
-| 智能体 | `-a/--agent`、`--agent-variable <NAME> <VALUE>`、`--delete-agent-data`、`--list-agents` |
+| 角色 | `-r/--role`、`--add-role [ROLE] [TEXT]`、`--update-role`、`--delete-role`、`--list-roles` |
+| 智能体 | `-a/--agent`、`--agent-variable <NAME> <VALUE>`、`--update-agent-config`、`--delete-agent-data`、`--list-agents` |
 | RAG | `--rag`、`--rebuild-rag`、`--delete-rag`、`--list-rags` |
-| 宏 | `--macro`、`--delete-macro`、`--list-macros` |
-| 通用 | `--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
+| 宏 | `--macro`、`--add-macro`、`--update-macro`、`--delete-macro`、`--list-macros` |
+| 通用 | `--config [ARGS]`、`--guide [TOPIC]`、`--doctor`、`--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
 
-执行 `aichat --help`（或 `aichat --language zh --help`）查看分组后的本地化帮助。
+执行 `aichat --help`（或 `aichat --language zh --help`）查看分组后的本地化帮助，执行 `aichat --guide` 查看内置速查手册，或执行 `aichat --config help` 查看配置用法与推荐说明。
 
 ## 配置
 
+- **首次初始化向导：** 当不存在 `config.yaml` 时，AIChat 会自动引导你添加首个供应商与模型，并顺带询问设置默认界面语言以及是否应用 `daily` 日常推荐预设，做到开箱即用。
 - **配置文件：** `~/.config/aichat/config.yaml`（可用 `AICHAT_CONFIG_FILE` / `AICHAT_CONFIG_DIR` 覆盖）；示例见 [`config.example.yaml`](./config.example.yaml) 与 [`config.agent.example.yaml`](./config.agent.example.yaml)。
-- **环境变量：** 每个配置项都有对应的 `AICHAT_<KEY>` 环境变量（如 `AICHAT_MODEL`、`AICHAT_LANGUAGE`、`AICHAT_THEME`、`AICHAT_SERVE_ADDR`）。
-- **其他目录：** 角色、会话、RAG、宏、智能体与函数各自存放在配置目录下的独立子目录中。
+- **环境变量：** 每个配置项都有对应的 `AICHAT_<KEY>` 环境变量（如 `AICHAT_MODEL`、`AICHAT_LANGUAGE`、`AICHAT_THEME`、`AICHAT_SERVE_ADDR`），运行 `aichat --doctor` 可一键检查当前生效的覆盖项。
+- **其他目录：** 角色（`roles/`）、会话（`sessions/`）、RAG（`rags/`）、宏（`macros/`）、自定义预设（`presets/`）、智能体（`agents/`）与函数（`functions/`）各自存放在配置目录下的独立子目录中。
 - **模型元数据：** `--sync-models` 可从 `sync_models_url` 刷新内置模型信息。
 
 ## 开发

@@ -28,6 +28,9 @@ pub struct Cli {
     /// Update live models for all configured providers
     #[clap(long)]
     pub update_all_models: bool,
+    /// Update metadata for a configured model (interactive if omitted)
+    #[clap(long, value_name = "MODEL")]
+    pub update_model: Option<Option<String>>,
     /// Delete configured model(s) from config.yaml (interactive if omitted)
     #[clap(long, value_name = "MODEL")]
     pub delete_model: Option<Option<String>>,
@@ -79,9 +82,9 @@ pub struct Cli {
     /// Select a role (interactive if omitted)
     #[clap(short, long, value_name = "ROLE")]
     pub role: Option<Option<String>>,
-    /// Create a new role: --add-role <ROLE> <TEXT>
-    #[clap(long, value_names = ["ROLE", "TEXT"], num_args = 2)]
-    pub add_role: Vec<String>,
+    /// Create a new role (interactive if omitted, or `--add-role <ROLE> <TEXT>`)
+    #[clap(long, value_names = ["ROLE", "TEXT"], num_args = 0..=2)]
+    pub add_role: Option<Vec<String>>,
     /// Update a role's name or prompt (interactive if omitted)
     #[clap(long, value_name = "ROLE")]
     pub update_role: Option<Option<String>>,
@@ -99,6 +102,9 @@ pub struct Cli {
     /// Set agent variables
     #[clap(long, value_names = ["NAME", "VALUE"], num_args = 2)]
     pub agent_variable: Vec<String>,
+    /// Update agent configuration file (interactive if omitted)
+    #[clap(long, value_name = "AGENT")]
+    pub update_agent_config: Option<Option<String>>,
     /// Delete agent data (interactive if omitted)
     #[clap(long, value_name = "AGENT")]
     pub delete_agent_data: Option<Option<String>>,
@@ -124,6 +130,12 @@ pub struct Cli {
     /// Execute a macro (interactive if omitted)
     #[clap(long = "macro", value_name = "MACRO")]
     pub macro_name: Option<Option<String>>,
+    /// Create a new macro (interactive if omitted)
+    #[clap(long, value_name = "MACRO")]
+    pub add_macro: Option<Option<String>>,
+    /// Update an existing macro (interactive if omitted)
+    #[clap(long, value_name = "MACRO")]
+    pub update_macro: Option<Option<String>>,
     /// Delete macro(s) (interactive if omitted)
     #[clap(long, value_name = "MACRO")]
     pub delete_macro: Option<Option<String>>,
@@ -132,13 +144,22 @@ pub struct Cli {
     pub list_macros: bool,
 
     // ---- Language & General Options ----
+    /// Interactive config center or `help|preset|save-preset|delete-preset|list|get|set|unset`
+    #[clap(long, value_name = "ARGS", num_args = 0..=4)]
+    pub config: Option<Vec<String>>,
+    /// Built-in zero-doc handbook (optional topic: quickstart, providers, config, repl, workflows, all)
+    #[clap(long, value_name = "TOPIC")]
+    pub guide: Option<Option<String>>,
+    /// Diagnose config.yaml syntax, model connectivity, env overrides & external dependencies
+    #[clap(long)]
+    pub doctor: bool,
     /// Temporarily set display language (en, zh, auto)
     #[clap(long, value_name = "LANG")]
     pub language: Option<String>,
     /// Set and save default display language (en, zh, auto) to config.yaml
     #[clap(long, value_name = "LANG")]
     pub set_language: Option<Option<String>>,
-    /// Generate shell completion script (pwsh, bash, zsh)
+    /// Generate shell completion script (pwsh, bash, zsh, fish, nu)
     #[clap(long, value_name = "SHELL")]
     pub completions: Option<String>,
     /// Use the system prompt
@@ -169,6 +190,12 @@ pub struct Cli {
     /// Internal interactive fuzzy picker for shell completion
     #[clap(long, hide = true, value_names = ["KIND", "QUERY"], num_args = 1..=2, allow_hyphen_values = true)]
     pub pick: Vec<String>,
+    /// Internal progressive multi-level tab completion resolver
+    #[clap(long, hide = true, num_args = 1.., allow_hyphen_values = true)]
+    pub complete: Vec<String>,
+    /// Internal plain completion list resolver
+    #[clap(long, hide = true, num_args = 1.., allow_hyphen_values = true)]
+    pub complete_list: Vec<String>,
 
     /// Input text
     #[clap(trailing_var_arg = true)]
@@ -231,6 +258,12 @@ impl Cli {
                 model_h,
                 "Update live models for all configured providers",
                 "拉取并更新所有已配置供应商的可用模型（默认全选，可取消勾选）",
+            ),
+            (
+                "update_model",
+                model_h,
+                "Update metadata for a configured model (interactive if omitted)",
+                "编辑指定模型的上下文长度、视觉、工具调用等元数据，未指定则交互选择",
             ),
             (
                 "delete_model",
@@ -328,8 +361,8 @@ impl Cli {
             (
                 "add_role",
                 role_h,
-                "Create a new role: --add-role <ROLE> <TEXT>",
-                "创建新角色：--add-role <角色名> <角色提示词>",
+                "Create a new role (interactive if omitted, or `--add-role <ROLE> <TEXT>`)",
+                "创建新角色（未指定参数则进入交互式向导，或 `--add-role <角色名> <提示词>`）",
             ),
             (
                 "update_role",
@@ -361,6 +394,12 @@ impl Cli {
                 agent_h,
                 "Set agent variables",
                 "设置智能体变量",
+            ),
+            (
+                "update_agent_config",
+                agent_h,
+                "Update an agent's config.yaml (interactive if omitted)",
+                "交互式编辑智能体独立配置文件 (config.yaml)，未指定则交互选择",
             ),
             (
                 "delete_agent_data",
@@ -407,6 +446,18 @@ impl Cli {
                 "执行宏命令，未指定则交互选择",
             ),
             (
+                "add_macro",
+                macro_h,
+                "Create a new macro (interactive if omitted)",
+                "创建新宏命令（交互向导或外部编辑器），未指定名称则交互输入",
+            ),
+            (
+                "update_macro",
+                macro_h,
+                "Update an existing macro (interactive if omitted)",
+                "更新已有宏名称或内容，未指定则交互选择",
+            ),
+            (
                 "delete_macro",
                 macro_h,
                 "Delete macro(s) (interactive if omitted)",
@@ -419,6 +470,24 @@ impl Cli {
                 "列出所有宏",
             ),
             // General
+            (
+                "config",
+                general_h,
+                "Open interactive config center or run `help|preset|save-preset|delete-preset|list|get|set|unset`",
+                "打开交互式配置中心，或运行 `help|preset|save-preset|delete-preset|list|get|set|unset`",
+            ),
+            (
+                "guide",
+                general_h,
+                "Show built-in quick guide & recommendations (topics: quickstart, providers, config, repl, workflows, all)",
+                "查看内置免查文档速查指南与推荐配置（可选主题：quickstart、providers、config、repl、workflows、all）",
+            ),
+            (
+                "doctor",
+                general_h,
+                "Diagnose config.yaml syntax, default model connectivity, env overrides & external tools",
+                "一键诊断 config.yaml 语法、默认模型连通性、环境变量覆盖与外部依赖",
+            ),
             (
                 "language",
                 general_h,
@@ -434,8 +503,8 @@ impl Cli {
             (
                 "completions",
                 general_h,
-                "Generate shell completion script (pwsh, bash, zsh)",
-                "生成 Shell 自动补全脚本（pwsh、bash、zsh）",
+                "Generate shell completion script (pwsh, bash, zsh, fish, nu)",
+                "生成 Shell 自动补全脚本（pwsh、bash、zsh、fish、nu）",
             ),
             (
                 "prompt",
@@ -596,8 +665,105 @@ mod tests {
         assert_eq!(cli.role, Some(None));
         assert_eq!(cli.update_models, Some(Some("lmstudio".to_string())));
         assert!(cli.update_all_models);
-        assert_eq!(cli.add_role, vec!["translator", "Translate into Chinese"]);
+        assert_eq!(
+            cli.add_role,
+            Some(vec![
+                "translator".to_string(),
+                "Translate into Chinese".to_string()
+            ])
+        );
+
+        let cfg_matches = Cli::localized_command()
+            .try_get_matches_from(["aichat", "--config", "set", "theme", "dark"])
+            .unwrap();
+        let cfg_cli = Cli::from_arg_matches(&cfg_matches).unwrap();
+        assert_eq!(
+            cfg_cli.config,
+            Some(vec!["set".into(), "theme".into(), "dark".into()])
+        );
+
+        let empty_cfg = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--config"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(empty_cfg.config, Some(vec![]));
+
+        let role_interactive = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--add-role"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(role_interactive.add_role, Some(vec![]));
+
+        let guide_cli = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--guide", "config"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(guide_cli.guide, Some(Some("config".to_string())));
+
+        let cfg_help = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--config", "help", "temperature"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg_help.config,
+            Some(vec!["help".into(), "temperature".into()])
+        );
+
+        let doctor_cli = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--doctor"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(doctor_cli.doctor);
+
+        let comp_cli = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat", "--complete", "", "--config", "help"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(comp_cli.complete, vec!["", "--config", "help"]);
 
         set_lang(prev);
+    }
+
+    #[test]
+    fn test_completion_scripts_cover_all_cli_flags() {
+        let scripts: &[(&str, &str)] = &[
+            ("pwsh", include_str!("../scripts/completions/aichat.ps1")),
+            ("bash", include_str!("../scripts/completions/aichat.bash")),
+            ("zsh", include_str!("../scripts/completions/aichat.zsh")),
+            ("fish", include_str!("../scripts/completions/aichat.fish")),
+            ("nu", include_str!("../scripts/completions/aichat.nu")),
+        ];
+        let cmd = Cli::localized_command();
+        for arg in cmd.get_arguments() {
+            if arg.is_hide_set() {
+                continue;
+            }
+            if let Some(long_name) = arg.get_long() {
+                let needle = format!("--{long_name}");
+                for (shell, content) in scripts {
+                    let found = if *shell == "fish" {
+                        content.contains(&format!("-l {long_name}"))
+                    } else {
+                        content.contains(&needle)
+                    };
+                    assert!(
+                        found,
+                        "Completion script '{shell}' is missing CLI flag '{needle}'"
+                    );
+                }
+            }
+        }
     }
 }
