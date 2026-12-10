@@ -105,6 +105,9 @@ pub struct Cli {
     /// Set agent variables
     #[clap(long, value_names = ["NAME", "VALUE"], num_args = 2)]
     pub agent_variable: Vec<String>,
+    /// Update an agent's definition (index.yaml) or config.yaml (interactive if omitted)
+    #[clap(long, value_name = "AGENT")]
+    pub update_agent: Option<Option<String>>,
     /// Update agent configuration file (interactive if omitted)
     #[clap(long, value_name = "AGENT")]
     pub update_agent_config: Option<Option<String>>,
@@ -122,19 +125,25 @@ pub struct Cli {
     /// Enable tool(s)/aliases for this run (e.g. `all` or `tool1,tool2`; interactive if omitted)
     #[clap(long, alias = "tools", value_name = "TOOLS")]
     pub use_tools: Option<Option<String>>,
-    /// Create a tool: define parameters -> generate functions.json & script skeleton in functions/bin/
+    /// Create a tool in functions/tools/: bind an existing CLI (declarative JSON) or scaffold an auto-declared `@tool` script
     #[clap(long, value_name = "TOOL")]
     pub add_tool: Option<Option<String>>,
-    /// Update a tool's description, edit its script, or regenerate skeleton from functions.json (interactive if omitted)
+    /// Edit a tool's script, declarative CLI config, or JSON declaration (interactive if omitted)
     #[clap(long, value_name = "TOOL")]
     pub update_tool: Option<Option<String>>,
-    /// Test a declared tool locally without calling an LLM
+    /// Inspect a tool's source, target command/script, and parsed LLM JSON Schema (no files written)
+    #[clap(long, value_name = "TOOL")]
+    pub inspect_tool: Option<Option<String>>,
+    /// Dump the final merged tool declarations JSON array sent to the LLM (supports `--agent` / `--use-tools`)
+    #[clap(long)]
+    pub dump_tools: bool,
+    /// Test a tool locally without calling an LLM
     #[clap(long, value_name = "TOOL")]
     pub test_tool: Option<Option<String>>,
-    /// Delete declared tool(s) and executables (interactive if omitted)
+    /// Delete tool(s) and their files (interactive if omitted)
     #[clap(long, value_name = "TOOL")]
     pub delete_tool: Option<Option<String>>,
-    /// List all declared tools (functions)
+    /// List all available tools (functions)
     #[clap(long)]
     pub list_tools: bool,
 
@@ -145,6 +154,9 @@ pub struct Cli {
     /// Create a new RAG knowledge base via interactive wizard
     #[clap(long, value_name = "RAG")]
     pub add_rag: Option<Option<String>>,
+    /// Update a RAG knowledge base (edit docs, reranker, top_k, or rebuild; interactive if omitted)
+    #[clap(long, value_name = "RAG")]
+    pub update_rag: Option<Option<String>>,
     /// Non-interactively initialize a RAG index from `--file` paths
     #[clap(long)]
     pub init_rag: bool,
@@ -446,6 +458,12 @@ impl Cli {
                 "设置智能体变量",
             ),
             (
+                "update_agent",
+                agent_h,
+                "Update an agent's definition (index.yaml) or runtime config.yaml (interactive if omitted)",
+                "编辑智能体定义 (index.yaml) 或运行配置 (config.yaml)，未指定则交互选择",
+            ),
+            (
                 "update_agent_config",
                 agent_h,
                 "Update an agent's config.yaml (interactive if omitted)",
@@ -479,32 +497,44 @@ impl Cli {
             (
                 "add_tool",
                 tool_h,
-                "Create a tool: define parameters -> generate functions.json & chosen script skeleton (py/ps1/cmd/sh) in functions/bin/",
-                "创建工具：填写参数并选择骨架类型（py/ps1/cmd/sh），自动生成 functions.json 与单文件脚本骨架",
+                "Create a tool in functions/tools/: bind existing CLI (declarative JSON) or create `@tool` script",
+                "在 functions/tools/ 创建工具：绑定现成命令（声明式直调 JSON）或新建带 `@tool` 头的单文件脚本",
             ),
             (
                 "update_tool",
                 tool_h,
-                "Edit a tool's script/description/functions.json, or regenerate its skeleton from functions.json",
-                "编辑工具脚本/描述/functions.json，或根据 functions.json 重新生成脚本骨架",
+                "Edit a tool's script, declarative CLI config, or JSON declaration (interactive if omitted)",
+                "编辑工具脚本、声明式直调配置或 JSON 声明，未指定则交互选择",
+            ),
+            (
+                "inspect_tool",
+                tool_h,
+                "Inspect a tool's source, target, and exact JSON Schema sent to the LLM (interactive if omitted)",
+                "查看工具来源、执行目标及最终发给大模型的纯 JSON Schema（不写文件），未指定则交互选择",
+            ),
+            (
+                "dump_tools",
+                tool_h,
+                "Print the final merged LLM tool declarations JSON array (supports `--agent` / `--use-tools`)",
+                "打印最终合并后发给大模型的工具声明 JSON 数组（支持叠加 `--agent` / `--use-tools`）",
             ),
             (
                 "test_tool",
                 tool_h,
-                "Run and test a declared tool locally (0 tokens)",
-                "本地直接测试运行已声明的工具（不消耗 Token）",
+                "Run and test a tool locally (0 tokens)",
+                "本地直接测试运行工具（不消耗 Token）",
             ),
             (
                 "delete_tool",
                 tool_h,
-                "Delete declared tool(s) and their executable scripts (interactive if omitted)",
-                "删除已声明的工具及其脚本文件，未指定则交互选择",
+                "Delete tool(s) and their files (interactive if omitted)",
+                "删除工具及其文件，未指定则交互选择",
             ),
             (
                 "list_tools",
                 tool_h,
-                "List all declared tools",
-                "列出所有已声明的工具名称",
+                "List all available tools",
+                "列出所有可用工具名称",
             ),
             // RAG
             (
@@ -518,6 +548,12 @@ impl Cli {
                 rag_h,
                 "Create a new RAG knowledge base via interactive wizard",
                 "向导式创建新的 RAG 知识库（选嵌入/重排模型、分块与文档）",
+            ),
+            (
+                "update_rag",
+                rag_h,
+                "Update a RAG knowledge base (edit docs, reranker, top_k, or rebuild; interactive if omitted)",
+                "更新指定 RAG 知识库（增删文档、切换重排模型、改 top_k 或重建索引），未指定则交互选择",
             ),
             (
                 "init_rag",

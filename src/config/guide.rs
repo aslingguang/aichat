@@ -399,11 +399,11 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
     },
     ConfigGuidance {
         key: "tool_concurrency",
-        effect_en: "Maximum number of independent tool calls executed concurrently within a single model turn.",
-        effect_zh: "模型单次返回多个独立工具调用时的最大并发执行数（`1` 表示严格串行）。",
-        recommend_en: "`4` (default) speeds up parallel file/API lookups; set `1` if tools require interactive stdin.",
-        recommend_zh: "默认 4 可显著加速多文件/多接口并发查询；若工具需要交互式 stdin 请设为 1。",
-        example: "4",
+        effect_en: "Maximum number of independent tool calls executed concurrently within a single model turn (`1` = strictly sequential).",
+        effect_zh: "模型单次返回多个工具调用时的最大并发执行数（`1` 表示严格串行）。",
+        recommend_en: "`1` (default) prevents interleaved terminal output and side-effect races (e.g. write then read); raise to `2–4` only for read-only parallel lookups.",
+        recommend_zh: "默认 1 可避免终端输出交错与文件读写等副作用竞态；仅当全部为只读查询工具时可调至 2–4。",
+        example: "1",
     },
     ConfigGuidance {
         key: "mapping_tools",
@@ -1652,8 +1652,8 @@ fn print_guide_overview() {
     println!(
         "  aichat-lg --guide tools            # {}",
         tr(
-            "Function calling & tools config guide (functions.json + functions/bin/ skeleton)",
-            "工具/函数调用配置指南（functions.json + functions/bin/ 脚本骨架）"
+            "Function calling & tools guide (functions/tools/ zero-build workspace)",
+            "工具/函数调用配置指南（functions/tools/ 零构建双轨工作区）"
         )
     );
     println!(
@@ -2176,57 +2176,57 @@ fn print_guide_tools() {
     println!(
         "{}",
         tr(
-            "How it works (compatible with upstream aichat): every tool consists of TWO parts under `<config_dir>/functions/`:",
-            "核心原理（与原版 aichat 完全一致）：每个工具由配置目录 `functions/` 下的两部分组成："
+            "Unified zero-build workspace: place all tools inside `<config_dir>/functions/tools/` — one file per tool, live-parsed with zero build step:",
+            "统一零构建工作区：所有工具直接放在 `<config_dir>/functions/tools/` 下，一工具一文件、实时解析、无需 build："
         )
     );
     println!(
-        "  1) functions/functions.json   — {}",
+        "  1) functions/tools/<name>.<py|ps1|sh|js>  — {}",
         tr(
-            "JSON Schema declarations (tool name, description & parameters) sent to the LLM.",
-            "工具声明文件（名称、功能描述、参数 JSON Schema），发送给大模型决定何时调用。"
+            "[script] Script-first tool: add `# @tool` + `# @param` comments (or `/// aichat-tool` YAML block) at the top; schema is extracted automatically & stdout is captured by default (no JSON file needed).",
+            "[script] 脚本优先工具：在脚本顶部写 `# @tool` + `# @param`（或 `/// aichat-tool` YAML 块），自动提取声明且默认捕获 stdout，免手写 JSON。"
         )
     );
     println!(
-        "  2) functions/bin/<tool_name>  — {}",
+        "  2) functions/tools/<name>.json            — {}",
         tr(
-            "Single script/executable per tool (Windows: `.py`/`.ps1`/`.cmd`; Unix/macOS: `.sh`/`.py` or executable), auto-dispatched by extension.",
-            "每个工具对应单个脚本/可执行文件（Windows 可选 `.py`/`.ps1`/`.cmd`，Linux/macOS 可选 `.sh`/`.py` 或无后缀可执行文件），按后缀自动匹配解释器执行。"
+            "[cli] Declarative CLI binding: declare params + `x_tool.command`/`cli_flags`/`cwd`/`stdin_param`; Rust invokes the target command natively with zero wrapper script.",
+            "[cli] 声明式直调工具：面向现成命令行工具/脚本，填写参数与 `x_tool.command`/`cli_flags`/`cwd`/`stdin_param`，由 Rust 原生拼参直调，不生成包装脚本。"
+        )
+    );
+    println!(
+        "  3) functions/functions.json + bin/        — {}",
+        tr(
+            "[legacy] Read-only upstream compatibility layer for existing `sigoden/aichat` & `llm-functions` setups.",
+            "[legacy] 静默只读兼容层，无缝兼容原版 `sigoden/aichat` 与 `llm-functions`。"
         )
     );
     println!(
         "\n{}",
         tr(
-            "1. Standard 4-Step Workflow:",
-            "1. 标准 4 步配置与使用流程："
+            "1. Standard Workflow:",
+            "1. 标准配置与使用流程："
         )
     );
     println!(
         "  Step 1) aichat-lg --add-tool [NAME]                   # {}",
         tr(
-            "Fill in description, parameters (+ optional CLI flags like `-p`) & optional target script path -> generates functions.json & a runnable single-file script in functions/bin/",
-            "填写描述、参数（可选填对应命令行选项如 `-p`，回车为位置参数）与实际工具路径 → 自动写入 functions.json 并在 functions/bin/ 生成完整可运行单文件脚本"
+            "Choose either: (a) Bind existing CLI -> functions/tools/<name>.json, or (b) Create starter `@tool` script -> functions/tools/<name>.<ext>",
+            "交互二选一：(a) 绑定现成命令 → 生成声明式 JSON；(b) 创建自定义脚本 → 生成带 `@tool` 头的单文件模板"
         )
     );
     println!(
-        "          {}",
+        "  Step 2) aichat-lg --inspect-tool [NAME]               # {}",
         tr(
-            "(or edit functions.json manually -> run `aichat-lg --update-tool` and choose 'Regenerate script skeleton')",
-            "（或先手改 functions.json，再运行 `aichat-lg --update-tool` 选择「根据 functions.json 重新生成脚本骨架」）"
+            "Verify tool provenance, target command/script, and the exact pure JSON Schema sent to the LLM",
+            "检查工具来源、执行目标及最终发给大模型的纯 JSON Schema（不写盘）"
         )
     );
     println!(
-        "  Step 2) aichat-lg --update-tool [NAME]                # {}",
+        "  Step 3) aichat-lg --test-tool [NAME]                  # {}",
         tr(
-            "Edit the generated skeleton (or regenerate it from functions.json): pass extracted parameter variables to your real tool/API and write the result to `$LLM_OUTPUT`",
-            "编辑骨架文件（或从 functions.json 重新生成骨架）：把已提取好的参数变量传给真正的工具/API，并将最终结果写入 `$LLM_OUTPUT`"
-        )
-    );
-    println!(
-        "  Step 3) aichat-lg --test-tool <NAME>                  # {}",
-        tr(
-            "Test locally with 0 tokens to verify parameter extraction & `$LLM_OUTPUT` output",
-            "本地免费测试（0 Token），输入测试参数确认脚本执行与返回值正常"
+            "Test locally with 0 tokens to verify argument mapping and returned output",
+            "本地免费测试（0 Token），输入测试参数验证拼参执行与返回结果"
         )
     );
     println!(
@@ -2239,50 +2239,43 @@ fn print_guide_tools() {
     println!(
         "          aichat-lg  ->  .tools  ->  ask naturally      # {}",
         tr(
-            "Or toggle tools inside REPL (`.tools` / `.tools all` / `.tools update` / `.tools off` / `.info tools`)",
-            "或在 REPL 中用 `.tools`（/ `.tools all` / `.tools update` / `.tools off` / `.info tools`）动态管理与开关"
+            "Or manage live inside REPL (`.tools` / `.tools add` / `.tools inspect` / `.tools test` / `.tools off` / `.info tools`)",
+            "或在 REPL 中用 `.tools`（/ `.tools add` / `.tools inspect` / `.tools test` / `.tools off` / `.info tools`）热重载管理"
         )
     );
     println!(
         "\n{}",
         tr(
-            "2. Manual functions.json Edit & Runtime Contract:",
-            "2. 手改 functions.json 重生骨架与运行契约："
+            "2. Script Metadata Syntax (`@tool` / `/// aichat-tool`) & Runtime Contract:",
+            "2. 脚本头部注解语法（`@tool` / `/// aichat-tool`）与运行契约："
         )
     );
     println!(
         "  • {}",
         tr(
-            "Regenerate skeleton anytime: run `aichat-lg --update-tool [NAME]` and pick 'Regenerate script skeleton from functions.json'.",
-            "手改 functions.json 后重新生成骨架：运行 `aichat-lg --update-tool [工具名]`，在交互菜单中选择「根据 functions.json 重新生成脚本骨架」即可。"
+            "Line-tag syntax (Python/PS1/Bash use `#`, JS uses `//`, CMD uses `REM`): `# @tool <desc>` + `# @param city: str! City` + `# @param days: int = 3 Days` + `# @param unit: str[c|f] = c Unit` + `# @param tags: list[str] Tags`.",
+            "行标签语法（Python/PS1/Bash 用 `#`，JS 用 `//`，CMD 用 `REM`）：`# @tool <功能描述>` + `# @param city: str! 城市` + `# @param days: int = 3 天数` + `# @param unit: str[c|f] = c 单位` + `# @param tags: list[str] 标签`。"
         )
     );
     println!(
         "  • {}",
         tr(
-            "CLI flag & target binding: map params to flags (e.g. `province` -> `-p`, `city` -> positional, `indices` -> `--indices`) and supply the real tool path (e.g. `D:\\tools\\weather.py`) to auto-generate the complete runnable command without polluting `functions.json`.",
-            "选项映射与目标路径自动组装：如 `province` 对应 `-p`、`city` 无选项（位置参数）、`indices` 对应布尔开关 `--indices`，再填入实际工具路径（如 `D:\\tools\\weather.py`），自动生成完整可用命令且不污染 `functions.json` 标准格式。"
+            "Embedded YAML block (for complex schemas): wrap YAML between `# /// aichat-tool` and `# ///` with `description` & `parameters`.",
+            "嵌入 YAML 块（适合复杂 Schema）：用 `# /// aichat-tool` 与 `# ///` 包裹 `description` 和 `parameters`。"
         )
     );
     println!(
         "  • {}",
         tr(
-            "Single JSON contract (`LLM_ARGS` + `$1`/`%1`): compatible with upstream `sigoden/aichat` & `sigoden/llm-functions`. Generated skeletons parse `LLM_ARGS` into local variables (`city`, `source`, ...) automatically.",
-            "统一 JSON 契约（`LLM_ARGS` + 首参 `$1`/`%1`）：完全兼容原版 `sigoden/aichat` 与 `sigoden/llm-functions`；生成的脚本自动从 `LLM_ARGS` 解析出各参数变量并按选项拼接执行。"
+            "Opt-in safety: plain helper scripts without `@tool` or `/// aichat-tool` are ignored automatically. Precedence: `tools/*.json` > `@tool` scripts > legacy `functions.json`.",
+            "防误扫机制：不带 `@tool` 或 `/// aichat-tool` 标记的辅助脚本会被自动忽略。优先级：`tools/*.json` > `@tool` 脚本 > 旧版 `functions.json`。"
         )
     );
     println!(
         "  • {}",
         tr(
-            "Output contract (`LLM_OUTPUT`): write the tool's return text to `$LLM_OUTPUT` (`%LLM_OUTPUT%`), or enable `tool_fallback_stdout: true` to read stdout.",
-            "统一输出契约（`LLM_OUTPUT`）：将工具返回结果写入 `$LLM_OUTPUT`（`%LLM_OUTPUT%`）指定的文件，或开启 `tool_fallback_stdout: true` 直接读取标准输出。"
-        )
-    );
-    println!(
-        "  • {}",
-        tr(
-            "Using existing `llm-functions` tools: copy `functions.json` and `functions/bin/` directly into `<config_dir>/functions/` — native binaries, `.cmd`, and extensionless scripts are prioritized automatically.",
-            "复用现有 `llm-functions` 工具：直接把 `functions.json` 与 `functions/bin/` 放入配置目录即可无缝运行（优先匹配原生可执行文件与 `.cmd`/`.exe`）。"
+            "Runtime I/O: `@tool` scripts receive JSON in `LLM_ARGS` (and `$1`) and can simply `print()` to stdout (or write `$LLM_OUTPUT`). `.py` targets automatically prefer sibling/parent `.venv` Python.",
+            "运行输入输出：`@tool` 脚本从 `LLM_ARGS`（或 `$1`）读 JSON，直接 `print()` 输出到 stdout 即可回传（也兼容 `$LLM_OUTPUT`）；`.py` 目标自动优先使用同级/上级 `.venv` 虚拟环境。"
         )
     );
     println!(
@@ -2293,10 +2286,17 @@ fn print_guide_tools() {
         )
     );
     println!(
-        "  aichat-lg --list-tools / --delete-tool [NAME]         # {}",
+        "  aichat-lg --dump-tools                                # {}",
         tr(
-            "List declared tools or delete both declaration and bin scripts",
-            "列出所有工具，或同时删除 functions.json 声明与 functions/bin/ 脚本"
+            "Print final merged LLM JSON declarations array (supports `--agent` / `--use-tools`; pipeable to `jq`)",
+            "输出最终合并后发给大模型的纯 JSON 声明数组（支持配合 `--agent` / `--use-tools`，可直接管道给 `jq`）"
+        )
+    );
+    println!(
+        "  aichat-lg --list-tools / --update-tool / --delete-tool # {}",
+        tr(
+            "List, edit, or delete tools cleanly (one file per tool under functions/tools/)",
+            "列出、编辑或删除工具（functions/tools/ 下单文件即增即删）"
         )
     );
     println!(
@@ -2309,8 +2309,8 @@ fn print_guide_tools() {
     println!(
         "  aichat-lg --doctor                                    # {}",
         tr(
-            "Check that every tool has a matching executable in functions/bin/ and current model has `supports_function_calling: true` (toggle via `--update-model`)",
-            "体检工具声明与 functions/bin/ 可执行文件是否匹配，以及当前模型是否开启 `supports_function_calling`（可用 `--update-model` 开启）"
+            "Verify runnable targets, report script header parse warnings, and check `supports_function_calling`",
+            "体检所有工具执行目标、定位脚本头部注解语法错误，并检查当前模型 `supports_function_calling`"
         )
     );
     println!(
@@ -2374,8 +2374,8 @@ fn print_guide_workflows() {
         "  • {:<10} {}",
         "Tools",
         tr(
-            "Declared in `functions/functions.json` with matching executable scripts in `functions/bin/`. See `--guide tools`.",
-            "在 `functions/functions.json` 声明参数、在 `functions/bin/` 放同名可执行脚本。详见 `--guide tools`。"
+            "Single-file `@tool` scripts or declarative CLI `.json` bindings in `functions/tools/`. See `--guide tools`.",
+            "在 `functions/tools/` 放带 `@tool` 头的单文件脚本或声明式直调 `.json`。详见 `--guide tools`。"
         )
     );
 

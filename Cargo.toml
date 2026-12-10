@@ -1,6 +1,6 @@
 [package]
 name = "aichat-lg"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2021"
 authors = ["aslingguang <aslingguang@gmail.com>"]
 description = "All-in-one LLM CLI Tool"

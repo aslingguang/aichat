@@ -15,11 +15,17 @@ multi_level_completion: true     # Enable progressive multi-level Tab completion
 completion_picker: auto          # When Tab completion opens fuzzy picker (auto, always, never)
 
 # ---- function-calling ----
-# Visit https://github.com/aslingguang/llm-functions for setup instructions
+# Unified zero-build workspace: place `@tool` scripts or declarative CLI `.json` bindings in `functions/tools/`.
+# Legacy `functions/functions.json` (optional override) and `functions/bin/` remain supported for upstream compatibility.
 function_calling: true           # Enables or disables function calling (Globally).
 mapping_tools:                   # Alias for a tool or toolset
   fs: 'fs_cat,fs_ls,fs_mkdir,fs_rm,fs_write'
 use_tools: null                  # Which tools to use by default. (e.g. 'fs,web_search')
+max_tool_rounds: 8               # Max recursive tool-calling rounds per turn (0 = unlimited). env: AICHAT_LG_MAX_TOOL_ROUNDS
+tool_timeout: 60                 # Per-tool subprocess timeout in seconds (0 = unlimited; differs from upstream aichat which has no timeout — raise or set 0 for slow tools like web_search_tavily / execute_command). env: AICHAT_LG_TOOL_TIMEOUT
+tool_error_feedback: true        # Feed tool errors/timeouts back to the LLM as JSON so it can self-correct instead of aborting. env: AICHAT_LG_TOOL_ERROR_FEEDBACK
+tool_fallback_stdout: false      # Global fallback to stdout when `$LLM_OUTPUT` is absent/empty (`@tool` scripts & declarative CLI tools default to auto-stdout). env: AICHAT_LG_TOOL_FALLBACK_STDOUT
+tool_concurrency: 1              # Max concurrent tool calls per turn (default: 1 to preserve side-effect order & prevent interleaved terminal output; raise to 2-4 only for read-only parallel tools). env: AICHAT_LG_TOOL_CONCURRENCY
 
 # ---- prelude ----
 repl_prelude: null               # Set a default role or session for REPL mode (e.g. role:<name>, session:<name>, <session>:<role>)

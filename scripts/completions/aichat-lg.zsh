@@ -46,20 +46,24 @@ _aichat_lg() {
 '-a[Start an agent]:AGENT:->agents' \
 '--agent[Start an agent]:AGENT:->agents' \
 '--add-agent[Create a new agent via interactive wizard]:AGENT: ' \
-'--agent-variable[Set agent variables]' \
+'--agent-variable[Set agent variables]:NAME:->dynamic' \
+'--update-agent[Update agent definition or config.yaml]:AGENT:->agents' \
 '--update-agent-config[Update agent config.yaml]:AGENT:->agents' \
 '--delete-agent[Delete agent definition(s)]:AGENT:->agents' \
-'--delete-agent-data[Delete agent data]:AGENT:->agents' \
+'--delete-agent-data[Delete agent data]:AGENT:->dynamic' \
 '--list-agents[List all agents]' \
-'--use-tools[Enable tool(s) or aliases for this run]:TOOLS:->tools' \
-'--tools[Alias for --use-tools]:TOOLS:->tools' \
-'--add-tool[Generate functions.json entry and single executable skeleton]:TOOL: ' \
-'--update-tool[Edit tool script/description/functions.json or regenerate skeleton]:TOOL:->tools' \
-'--test-tool[Test a declared tool locally]:TOOL:->tools' \
+'--use-tools[Enable tool(s) or aliases for this run]:TOOLS:->dynamic' \
+'--tools[Alias for --use-tools]:TOOLS:->dynamic' \
+'--add-tool[Bind existing CLI (declarative JSON) or create @tool script]:TOOL: ' \
+'--update-tool[Edit tool script, declarative CLI config, or JSON]:TOOL:->tools' \
+'--inspect-tool[Inspect tool source and parsed LLM JSON Schema]:TOOL:->tools' \
+'--dump-tools[Print final merged LLM tool declarations JSON array]' \
+'--test-tool[Test a tool locally]:TOOL:->tools' \
 '--delete-tool[Delete declared tool(s)]:TOOL:->tools' \
 '--list-tools[List all declared tools]' \
 '--rag[Start a RAG]:RAG:->rags' \
 '--add-rag[Create a new RAG knowledge base via interactive wizard]:RAG: ' \
+'--update-rag[Update a RAG knowledge base (docs, reranker, top_k, rebuild)]:RAG:->rags' \
 '--init-rag[Non-interactively initialize a RAG index from --file paths]' \
 '--rebuild-rag[Rebuild the RAG to sync document changes]' \
 '--delete-rag[Delete RAG(s)]:RAG:->rags' \
@@ -98,6 +102,14 @@ _aichat_lg() {
     _arguments "${_arguments_options[@]}" $common \
         && ret=0
     case $state in
+        dynamic)
+            local -a prev_words vals
+            if (( CURRENT > 2 )); then
+                prev_words=("${words[@]:1:$((CURRENT - 2))}")
+                vals=( ${(f)"$(_call_program values aichat-lg --complete-list "${PREFIX}" "${prev_words[@]}" 2>/dev/null)"} )
+                _wanted values expl 'value' compadd -a vals && ret=0
+            fi
+            ;;
         models|roles|sessions|agents|tools|rags|macros|providers)
             local -a values expl
             values=( ${(f)"$(_call_program values aichat-lg --list-$state)"} )
@@ -111,7 +123,7 @@ _aichat_lg_tab_complete() {
     local buf="${LBUFFER}"
     local -a words
     words=(${(z)buf})
-    if [[ ${#words[@]} -ge 1 && "${words[1]:t}" == "aichat-lg" ]]; then
+    if [[ ${#words[@]} -ge 1 && ( "${words[1]:t}" == "aichat-lg" || "${words[1]:t}" == "ai" ) ]]; then
         local -a prev_words
         local query="" replace_len=0
         if [[ "${buf}" == *[[:space:]] ]]; then
@@ -123,7 +135,7 @@ _aichat_lg_tab_complete() {
         fi
         if [[ ${#prev_words[@]} -ge 1 && "$query" != -* ]]; then
             local comp_raw
-            comp_raw="$(aichat-lg --complete "$query" "${prev_words[@]}" 2>/dev/null)"
+            comp_raw="$(aichat-lg --complete "cur:${query}" "${prev_words[@]}" 2>/dev/null)"
             local -a comp_lines
             comp_lines=(${(f)comp_raw})
             if [[ ${#comp_lines[@]} -ge 1 && "${comp_lines[1]}" == picker:* ]]; then
@@ -157,9 +169,6 @@ _aichat_lg_tab_complete() {
                     fi
                     LBUFFER+="${(q)vals[1]} "
                     zle reset-prompt
-                    return
-                elif (( ${#vals[@]} > 1 )); then
-                    compadd -Q -S ' ' -a vals
                     return
                 fi
             fi

@@ -55,14 +55,13 @@ impl Completer for ReplCompleter {
             let cur_token = parts[parts_len - 1].0;
             let has_separator = parts[1..parts_len - 1].iter().any(|(v, _)| *v == "--");
 
+            let suppress_path_first_arg = parts_len == 2
+                && matches!(
+                    cmd,
+                    ".model" | ".role" | ".session" | ".agent" | ".rag" | ".macro" | ".tools"
+                );
             let should_complete_path = (cmd == ".file" && !has_separator)
-                || (cmd != ".model"
-                    && cmd != ".role"
-                    && cmd != ".session"
-                    && cmd != ".agent"
-                    && cmd != ".rag"
-                    && cmd != ".macro"
-                    && looks_like_path(cur_token));
+                || (!suppress_path_first_arg && looks_like_path(cur_token));
 
             if should_complete_path && !is_non_path_resource(cur_token) {
                 return complete_path(cur_token, span);

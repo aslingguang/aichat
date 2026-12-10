@@ -4,7 +4,8 @@ using namespace System.Management.Automation.Language
 function Invoke-AichatLgUtf8 {
     param(
         [string]$Exe = 'aichat-lg',
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [switch]$QuietStderr
     )
     $prevOut = [Console]::OutputEncoding
     $prevIn = [Console]::InputEncoding
@@ -12,7 +13,11 @@ function Invoke-AichatLgUtf8 {
         $utf8 = [System.Text.UTF8Encoding]::new($false)
         [Console]::OutputEncoding = $utf8
         [Console]::InputEncoding = $utf8
-        & $Exe @Arguments
+        if ($QuietStderr) {
+            & $Exe @Arguments 2>$null
+        } else {
+            & $Exe @Arguments
+        }
     } finally {
         [Console]::OutputEncoding = $prevOut
         [Console]::InputEncoding = $prevIn
@@ -76,6 +81,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
             [CompletionResult]::new('--agent', '--agent', [CompletionResultType]::ParameterName, 'Start an agent (interactive if omitted)')
             [CompletionResult]::new('--add-agent', '--add-agent', [CompletionResultType]::ParameterName, 'Create a new agent via interactive wizard')
             [CompletionResult]::new('--agent-variable', '--agent-variable', [CompletionResultType]::ParameterName, 'Set agent variables')
+            [CompletionResult]::new('--update-agent', '--update-agent', [CompletionResultType]::ParameterName, 'Update agent definition (index.yaml) or config.yaml')
             [CompletionResult]::new('--update-agent-config', '--update-agent-config', [CompletionResultType]::ParameterName, 'Update agent config.yaml')
             [CompletionResult]::new('--delete-agent', '--delete-agent', [CompletionResultType]::ParameterName, 'Delete agent definition(s)')
             [CompletionResult]::new('--delete-agent-data', '--delete-agent-data', [CompletionResultType]::ParameterName, 'Delete agent runtime data')
@@ -83,13 +89,16 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
             # Tool options
             [CompletionResult]::new('--use-tools', '--use-tools', [CompletionResultType]::ParameterName, 'Enable tool(s) or aliases for this run')
             [CompletionResult]::new('--tools', '--tools', [CompletionResultType]::ParameterName, 'Alias for --use-tools')
-            [CompletionResult]::new('--add-tool', '--add-tool', [CompletionResultType]::ParameterName, 'Generate functions.json entry and single executable skeleton in functions/bin/')
-            [CompletionResult]::new('--update-tool', '--update-tool', [CompletionResultType]::ParameterName, 'Edit tool script/description/functions.json or regenerate skeleton')
-            [CompletionResult]::new('--test-tool', '--test-tool', [CompletionResultType]::ParameterName, 'Test a declared tool locally (0 tokens)')
+            [CompletionResult]::new('--add-tool', '--add-tool', [CompletionResultType]::ParameterName, 'Bind existing CLI (declarative JSON) or create @tool script')
+            [CompletionResult]::new('--update-tool', '--update-tool', [CompletionResultType]::ParameterName, 'Edit tool script, declarative CLI config, or JSON')
+            [CompletionResult]::new('--inspect-tool', '--inspect-tool', [CompletionResultType]::ParameterName, 'Inspect tool source and parsed LLM JSON Schema')
+            [CompletionResult]::new('--dump-tools', '--dump-tools', [CompletionResultType]::ParameterName, 'Print final merged LLM tool declarations JSON array')
+            [CompletionResult]::new('--test-tool', '--test-tool', [CompletionResultType]::ParameterName, 'Test a tool locally (0 tokens)')
             [CompletionResult]::new('--delete-tool', '--delete-tool', [CompletionResultType]::ParameterName, 'Delete declared tool(s)')
             [CompletionResult]::new('--list-tools', '--list-tools', [CompletionResultType]::ParameterName, 'List all declared tools')
             [CompletionResult]::new('--rag', '--rag', [CompletionResultType]::ParameterName, 'Start a RAG (interactive if omitted)')
             [CompletionResult]::new('--add-rag', '--add-rag', [CompletionResultType]::ParameterName, 'Create a new RAG knowledge base via interactive wizard')
+            [CompletionResult]::new('--update-rag', '--update-rag', [CompletionResultType]::ParameterName, 'Update a RAG knowledge base (docs, reranker, top_k, rebuild)')
             [CompletionResult]::new('--init-rag', '--init-rag', [CompletionResultType]::ParameterName, 'Non-interactively initialize a RAG index from --file paths')
             [CompletionResult]::new('--rebuild-rag', '--rebuild-rag', [CompletionResultType]::ParameterName, 'Rebuild the RAG index')
             [CompletionResult]::new('--delete-rag', '--delete-rag', [CompletionResultType]::ParameterName, 'Delete RAG(s)')
@@ -136,7 +145,17 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
             $prevWords += $commandElements[$i].Extent.Text.Trim('"', "'")
         }
         if ($prevWords.Count -gt 0) {
-            $raw = Invoke-AichatLgUtf8 -Exe $exe -Arguments (@('--complete', '@list', "cur:$wordToComplete") + $prevWords)
+            $cacheKey = "$wordToComplete|$($prevWords -join '|')"
+            $raw = $null
+            if ($script:AichatLgCompCacheKey -eq $cacheKey -and
+                $script:AichatLgCompCacheAt -and
+                (([DateTime]::UtcNow - $script:AichatLgCompCacheAt).TotalMilliseconds -lt 1500)) {
+                $raw = $script:AichatLgCompCacheRaw
+                $script:AichatLgCompCacheKey = $null
+                $script:AichatLgCompCacheRaw = $null
+            } else {
+                $raw = Invoke-AichatLgUtf8 -Exe $exe -Arguments (@('--complete', '@list', "cur:$wordToComplete") + $prevWords) -QuietStderr
+            }
             $lines = @($raw -split '\r?\n' | Where-Object { $_ -ne '' })
             if ($lines.Count -gt 0 -and $lines[0] -eq 'list') {
                 $completions = @(
@@ -196,7 +215,7 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
 
                 if ($prevWords.Count -ge 1 -and -not $wordToComplete.StartsWith('-')) {
                     $cmdExe = if ($cmdName -ieq 'ai') { 'aichat-lg' } else { $rawCmd }
-                    $compRaw = Invoke-AichatLgUtf8 -Exe $cmdExe -Arguments (@('--complete', "cur:$wordToComplete") + $prevWords)
+                    $compRaw = Invoke-AichatLgUtf8 -Exe $cmdExe -Arguments (@('--complete', "cur:$wordToComplete") + $prevWords) -QuietStderr
                     $compLines = @($compRaw -split '\r?\n' | Where-Object { $_ -ne '' })
                     if ($compLines.Count -gt 0 -and $compLines[0].StartsWith('picker:')) {
                         $handled = $true
@@ -233,6 +252,11 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
                             [Microsoft.PowerShell.PSConsoleReadLine]::Replace($replaceStart, $replaceLen, "$val ")
                         } elseif ($matches.Count -eq 0) {
                             $handled = $true
+                        } else {
+                            # Cache list output for Register-ArgumentCompleter so Tab does not spawn aichat-lg twice
+                            $script:AichatLgCompCacheKey = "$wordToComplete|$($prevWords -join '|')"
+                            $script:AichatLgCompCacheRaw = ($compLines -join "`n")
+                            $script:AichatLgCompCacheAt = [DateTime]::UtcNow
                         }
                     } elseif ($compLines.Count -gt 0 -and $compLines[0] -eq 'empty') {
                         $handled = $true

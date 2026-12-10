@@ -52,6 +52,12 @@ module completions {
     | parse "{value}"
   }
 
+  def "nu-complete aichat-lg use-tools" [] {
+    ^aichat-lg --complete-list "cur:" "--use-tools"
+    | lines
+    | parse "{value}"
+  }
+
   def "nu-complete aichat-lg rag" [] {
     ^aichat-lg --list-rags
     | lines
@@ -98,21 +104,25 @@ module completions {
     --agent(-a): string@"nu-complete aichat-lg agent"            # Start an agent
     --add-agent: string                                          # Create a new agent via interactive wizard
     --agent-variable                                             # Set agent variables
+    --update-agent: string@"nu-complete aichat-lg agent"         # Update agent definition or config.yaml
     --update-agent-config: string@"nu-complete aichat-lg agent"  # Update agent config.yaml
     --delete-agent: string@"nu-complete aichat-lg agent"         # Delete agent definition(s)
     --delete-agent-data: string@"nu-complete aichat-lg agent"    # Delete agent data
     --list-agents                                                # List all agents
     # Tool options
-    --use-tools: string@"nu-complete aichat-lg tool"             # Enable tool(s) or aliases for this run
-    --tools: string@"nu-complete aichat-lg tool"                 # Alias for --use-tools
-    --add-tool: string                                           # Generate functions.json entry & single executable skeleton
-    --update-tool: string@"nu-complete aichat-lg tool"           # Edit tool script/description/functions.json or regenerate skeleton
-    --test-tool: string@"nu-complete aichat-lg tool"             # Test a declared tool locally
+    --use-tools: string@"nu-complete aichat-lg use-tools"        # Enable tool(s) or aliases for this run
+    --tools: string@"nu-complete aichat-lg use-tools"            # Alias for --use-tools
+    --add-tool: string                                           # Bind existing CLI (declarative JSON) or create `@tool` script
+    --update-tool: string@"nu-complete aichat-lg tool"           # Edit tool script, declarative CLI config, or JSON
+    --inspect-tool: string@"nu-complete aichat-lg tool"          # Inspect tool source and parsed LLM JSON Schema
+    --dump-tools                                                 # Print final merged LLM tool declarations JSON array
+    --test-tool: string@"nu-complete aichat-lg tool"             # Test a tool locally
     --delete-tool: string@"nu-complete aichat-lg tool"           # Delete declared tool(s)
     --list-tools                                                 # List all declared tools
     # RAG options
     --rag: string@"nu-complete aichat-lg rag"                    # Start a RAG
     --add-rag: string                                            # Create a new RAG knowledge base via interactive wizard
+    --update-rag: string@"nu-complete aichat-lg rag"             # Update a RAG knowledge base (docs, reranker, top_k, rebuild)
     --init-rag                                                   # Non-interactively initialize a RAG index from --file paths
     --rebuild-rag                                                # Rebuild the RAG to sync document changes
     --delete-rag: string@"nu-complete aichat-lg rag"             # Delete RAG(s)

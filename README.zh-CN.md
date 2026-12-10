@@ -10,16 +10,31 @@
 
 > **Fork 说明：** 本项目 fork 自 [sigoden/aichat](https://github.com/sigoden/aichat)。项目使用独立的包名与可执行文件名（`aichat-lg`）、独立配置目录（`~/.config/aichat-lg`）以及独立环境变量前缀（`AICHAT_LG_*`），支持直接通过 Cargo 安装并与原版 `aichat` 干净共存。
 
-## 相对于原版 `aichat` 的核心改进
+## 相对于原版 `sigoden/aichat` 的核心改进
 
-相较于上游 [sigoden/aichat](https://github.com/sigoden/aichat)，`aichat-lg` 围绕 **“不查外部文档、不手改 YAML 即可完整驾驭”** 做出了以下增强：
+相较于上游 [sigoden/aichat](https://github.com/sigoden/aichat)（v0.30.0），`aichat-lg`（v0.34.0）围绕 **“免查文档、零构建工具调用、免手改 YAML”** 做了系统性增强：
 
-- **统一配置中心与自定义预设系统（`--config` / `.config`）**：内置涵盖全部 38 项顶层 `config.yaml` 配置的交互式配置中心（按 8 大分组浏览与全量模糊搜索），实时展示每项的效果说明、推荐设置与 `AICHAT_LG_*` 环境变量覆盖提醒；支持 `list`/`get`/`set`/`unset`（含 `mapping_tools` 与 `document_loaders` Map 项），内置 4 套推荐预设（`daily`、`coding`、`session`、`pipe`），并支持保存/管理自定义预设（`save-preset` / `delete-preset`，存放于 `presets/` 目录）。
-- **注释保留的原子 YAML 编辑器与全量命令行增删改查**：供应商（`--add-provider`/`--update-provider`/`--delete-provider`/`--list-providers`）、模型（`--set-default-model`/`--update-models`/`--update-all-models`/`--update-model`/`--delete-model`）、角色（`--add-role`/`--update-role`/`--delete-role`）、会话（`--update-session`/`--delete-session`）、智能体配置（`--update-agent-config`/`--delete-agent-data`）、RAG 与宏（`--add-macro`/`--update-macro`/`--delete-macro`）全部支持命令行交互管理；写入为原子操作且**完整保留 YAML 注释**，交互式删除均带二次确认；拉取线上模型时智能合并并保留自定义元数据。
-- **内置免查文档指南与一键诊断（`--guide` / `--doctor`）**：提供中英文内置手册（`--guide [topic]`、`.guide`、`--config help [分组|键|all]`），以及一键诊断命令 `--doctor`（检查 `config.yaml` 语法与结构、`AICHAT_LG_*` 环境变量覆盖、`pdftotext`/`pandoc`/编辑器/Shell 依赖可用性与默认模型连通性）。
-- **内置零依赖模糊选择器与渐进式多级 Tab 补全**：内置带实时预览窗与名称/内容双搜索模式的终端模糊选择器，所有选择型参数（`-m`、`-r`、`-s`、`-a`、`--rag`、`--macro`、`--config`）及 REPL 点命令（`.model`、`.role`、`.agent`、`.macro`、`.set`）省略参数即自动唤起；统一重构 5 大 Shell（PowerShell、Bash、Zsh、Fish、Nushell）补全脚本，支持多级上下文补全并可通过 `multi_level_completion` 与 `completion_picker` 动态开关与路由。
-- **REPL 交互与首次上手体验升级**：新增 `.undo`（撤销并回填提问）、`.rewind`（带预览可视化回退到任意轮）、`.retry`、`.set --save`（同步持久化且 `keybindings`/`editor` 即时热重建）、`.file` 跨平台本地路径 Tab 补全；首次建配置向导在添加供应商后自动衔接语言选择与 `daily` 推荐预设，开箱即用。
-- **完整中英文双语与跨平台支持**：命令行分组帮助、REPL 命令、选择器与报错全量中英本地化（`--language`、`--set-language`、`.set language`、`AICHAT_LG_LANGUAGE=auto`）；修复 Windows 控制台 UTF-8 编码与补全乱码问题；新增 **Android Termux** 预编译构建支持（`aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`）。
+- **零构建双轨工具调用系统（`functions/tools/`）**：彻底摆脱上游 `llm-functions` 依赖 `argc`、`jq`、Git Bash 与 `.cmd`/软链 shim 的繁琐构建流，收敛为单一零构建工作区：
+  - **脚本优先轨（`functions/tools/<工具名>.<py|ps1|sh|js>`）**：直接把单文件脚本放进目录，顶部写 `# @tool` / `# @param` 注解（或 `/// aichat-tool` YAML 块）即可实时解析声明（仅读前 8 KiB 头部、无磁盘缓存失效问题、无需 build），按扩展名直调解释器且默认自动捕获 `stdout`（`@output auto`）。
+  - **声明式直调轨（`functions/tools/<工具名>.json`）**：不懂代码的用户可直接通过 `x_tool.command`、显式 `interpreter`、`cwd`、`cli_flags`（支持选项、数组重复传参、`!--no-flag` 反义开关）与 `stdin_param` 绑定现成命令行工具或脚本，由 Rust `TokioCommand` 原生拼参执行，不生成中间包装脚本，且 `.py` 目标自动探测同级/上级 `.venv` 虚拟环境。
+  - **面向 MCP 的多来源架构与安全护栏**：`ToolSourceProvider` 可插拔合并管道（`ScriptDirProvider` < 可选 `functions.json` 覆写 < `tools/*.json`，全局与 Agent 作用域统一），无损 `JsonSchema`（`extra` + `raw_schema` 完整透传 `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`），解析失败启动即带 `文件:行号` 报错；内置 `--add-tool` / `--update-tool` / `--inspect-tool` / `--dump-tools` / `--test-tool` / `--delete-tool`，并配备 `max_tool_rounds`、`tool_timeout`、`tool_error_feedback`、`tool_concurrency: 1` 与输出截断护栏。
+- **统一配置中心与自定义预设系统（`--config` / `.config`）**：内置涵盖全部 40+ 项顶层 `config.yaml` 配置的交互式配置中心（按 8 大分组浏览与全量模糊搜索），实时展示每项的效果说明、推荐设置与 `AICHAT_LG_*` 环境变量覆盖提醒；支持 `list`/`get`/`set`/`unset`（含 `mapping_tools` 与 `document_loaders` Map 项），内置 4 套推荐预设（`daily`、`coding`、`session`、`pipe`），并支持保存/管理自定义预设（`save-preset` / `delete-preset`，存放于 `presets/` 目录）。
+- **注释保留的原子 YAML 编辑器与全量命令行 CRUD**：供应商、模型、角色、会话、智能体、RAG、宏与工具全部支持命令行交互式增删改查；写入为原子操作且**完整保留 YAML 注释**，交互式删除均带二次确认；包含线上模型拉取与智能合并（`--update-models`、`--update-all-models`）、单模型元数据微调（`--update-model`）、向导式 RAG 管理（`--add-rag`、`--update-rag`、`--init-rag`）与智能体向导热重载（`--add-agent`、`--update-agent`）。
+- **内置免查文档指南与一键诊断（`--guide` / `--doctor`）**：提供中英文内置手册（`--guide [topic]`、`.guide`、`--config help [分组|键|all]`），以及一键诊断命令 `--doctor`（检查 `config.yaml` 语法与结构、`AICHAT_LG_*` 环境变量覆盖、外部依赖、工具目标可用性与声明解析错误、默认模型连通性）。
+- **内置零依赖模糊选择器与渐进式多级 Tab 补全**：内置带实时预览窗与名称/内容双搜索模式的终端模糊选择器，所有选择型参数与 REPL 点命令省略参数即自动唤起；统一支持 PowerShell、Bash、Zsh、Fish、Nushell 5 大 Shell 多级上下文补全并可动态调节（`multi_level_completion`、`completion_picker`）。
+- **REPL 增强、服务鉴权与跨平台打磨**：新增 `.undo`、`.rewind`（带预览可视化回退）、`.retry`、`.tools` 热管理、`.set --save` 热生效、`.file` 本地路径补全、`--serve-api-key` 鉴权、流式内联报错检测与重试、完整中英文双语界面（`--language`、`--set-language`）、Windows UTF-8 控制台修复，以及 **Android Termux** 预编译构建支持。
+
+### 与上游 `sigoden/aichat` 核心差异一览
+
+| 维度 | 上游 `sigoden/aichat`（v0.30.0） | `aichat-lg`（v0.34.0） |
+| --- | --- | --- |
+| **工具声明与调度** | 依赖外部 `llm-functions` 仓库与 `argc`/`jq` 构建步骤在 `bin/` 生成 shim；仅支持 `functions.json` | 单一零构建 `functions/tools/` 工作区：支持 `@tool` / `/// aichat-tool` 脚本头实时解析 + Rust 原生声明式 CLI 直调（支持 `command`/`interpreter`/`cwd`/`stdin_param`/`.venv`）；同时向下兼容 `functions.json` 可选覆写与 `bin/` |
+| **工具调试与护栏** | 无命令行工具创建/测试/检查命令；同步执行、无超时控制与错误回灌 | `--add-tool`/`--update-tool`/`--inspect-tool`/`--dump-tools`/`--test-tool`/`--delete-tool` 及 REPL `.tools`；异步执行器内置 `tool_timeout`（默认 60s）、`max_tool_rounds`、`tool_error_feedback`、`tool_concurrency`（默认 1）与大输出截断保护 |
+| **Schema 保真度（MCP 就绪）** | 固定 8 字段 `JsonSchema`（未知字段被静默丢弃）；单文件 `Functions::init` | 无损 `JsonSchema`（`extra` + `raw_schema` 透传 `$ref`/`oneOf`/`format`/`additionalProperties`）+ 可插拔 `ToolSourceProvider` 多源合并架构 |
+| **配置与资源管理** | 需手改 YAML 配置文件；命令行仅提供 `--list-*` 查询 | `--config` 配置中心 + 预设系统 + 注释保留原子 YAML 编辑；供应商/模型/角色/会话/智能体/RAG/宏/工具全量命令行 CRUD |
+| **交互选择与补全** | 基础静态补全；参数值需手动输入准确名称 | 省略参数自动唤起内置带预览模糊选择器；5 大 Shell 渐进式多级 `<Tab>` 补全 |
+| **文档、诊断与双语** | 仅英文界面，依赖外部 Wiki | 内置中英文 `--guide` 与 `--config help`；`--doctor` 一键体检；全界面中英文双语（`--language en\|zh\|auto`） |
+| **REPL 与运行体验** | 基础 REPL，无对话回退与工具热管理 | 新增 `.undo`/`.rewind`/`.retry`/`.tools`/`.set --save` 热生效、`.file` 路径补全、`--serve-api-key` 鉴权、Windows UTF-8 修复与 Termux 预编译包 |
 
 ## 安装
 
@@ -155,7 +170,8 @@ aichat-lg -f src/ Cargo.toml -- "审查这个 crate"
 | `.agent [name] [session] [key=value]...` | 启用智能体（省略参数则模糊选择），可传入变量 |
 | `.starter` `.edit agent-config` `.info agent` `.exit agent` | 智能体开场白、配置、信息与退出 |
 | `.rag [name]` `.edit rag-docs` `.rebuild rag` `.sources rag` `.info rag` `.exit rag` | 管理 RAG 知识库 |
-| `.macro [name] [text]` | 创建或执行宏（省略参数则模糊选择） |
+| `.macro [name] [text]` / `.info macro [name]` | 创建、查看或执行宏（省略参数则模糊选择） |
+| `.tools [info\|add\|update\|inspect\|dump\|test\|delete\|off\|<spec>]` / `.info tools` | 在 REPL 内热重载、创建、检查、导出、测试或开关 AI 工具 |
 | `.file <file\|dir\|url\|cmd\|loader:resource\|%%>... [-- text]` | 附加输入内容并直接提问 |
 | `.copy` | 复制上一条回复到剪贴板 |
 | `.set [--save] [key] [value]` | 修改运行时设置（支持 30+ 配置项；加 `--save` 同步保存到 `config.yaml`；省略参数进入模糊选择；`keybindings`/`editor` 即时热生效） |
@@ -240,7 +256,7 @@ echo 'source /path/to/aichat-lg/scripts/shell-integration/integration.bash' >> ~
 
 检索采用**混合检索**：HNSW 向量检索与 BM25 关键词检索并行执行，结果通过倒数排名融合（RRF）合并；若配置了 `rag_reranker_model`，则改由重排模型重新打分。
 
-命令行：`--rag [RAG]`、`--rebuild-rag`、`--delete-rag`、`--list-rags`。REPL：`.rag`、`.edit rag-docs`、`.rebuild rag`、`.sources rag`（查看上次回答引用的来源）。
+命令行：`--rag [RAG]`、`--add-rag [RAG]`、`--update-rag [RAG]`、`--init-rag`、`--rebuild-rag`、`--delete-rag [RAG]`、`--list-rags`。REPL：`.rag`、`.edit rag-docs`、`.rebuild rag`、`.sources rag`（查看上次回答引用的来源）。
 
 ### 函数调用（Function Calling）
 
@@ -250,7 +266,23 @@ echo 'source /path/to/aichat-lg/scripts/shell-integration/integration.bash' >> ~
 
 #### AI 工具
 
-接入外部工具，在工作流中自动执行任务、获取信息、完成操作。工具调用具备去重与死循环保护，结果会自动回填到对话中继续推理。
+接入外部工具，在工作流中自动执行任务、获取信息、完成操作。所有工具统一存放在零构建工作区 `functions/tools/` 下：
+
+- **脚本优先工具（`functions/tools/<工具名>.<py|ps1|sh|js>`）：** 在脚本顶部添加 `# @tool` / `# @param` 注解（或 `/// aichat-tool` YAML 块），运行时实时提取声明，无需 build，且默认自动捕获 `stdout`（`@output auto`），直接 `print()` 即可回传结果。
+- **声明式直调工具（`functions/tools/<工具名>.json`）：** 通过 `x_tool.command`、`interpreter`（显式解释器）、`cwd`、`cli_flags`（选项、数组重复传参、反义布尔开关 `!--no-flag`）与 `stdin_param` 绑定现成命令行工具或脚本，由 Rust 原生拼参直调，不生成中间包装脚本。
+- **可选覆写与原版兼容：** `functions/functions.json` 作为可选覆写层（存在时按工具名覆盖扫描结果，不存在则纯扫描），同时完整兼容旧版 `sigoden/llm-functions` 的 `functions/bin/` 目录。
+
+命令行：`--use-tools/--tools [TOOLS]`、`--add-tool [TOOL]`、`--update-tool [TOOL]`、`--inspect-tool [TOOL]`、`--dump-tools`（打印最终合并后发给大模型的纯 JSON 声明数组，支持叠加 `--agent` / `--use-tools`）、`--test-tool [TOOL]`、`--delete-tool [TOOL]`、`--list-tools`。
+
+**工具调用安全护栏与配置项（`config.yaml`）：**
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `max_tool_rounds` | `8` | 单轮对话允许的最大工具调用递归轮数（`0` 表示不限制）。 |
+| `tool_timeout` | `60` | 单个外部工具子进程的执行超时秒数（`0` 表示不超时）。**与原版 `aichat` 的行为差异：** 原版无超时限制；如使用 `web_search_tavily`、`execute_command` 等耗时较长的工具，超过 60 秒会被自动终止，请按需调大该值或设为 `0` 关闭超时。 |
+| `tool_error_feedback` | `true` | 工具执行报错或超时时，将错误信息包装为 JSON 回灌模型自纠，而非直接中断对话。 |
+| `tool_fallback_stdout` | `false` | 全局回退开关：当工具未写入 `$LLM_OUTPUT` 时回退读取 `stdout`（`@tool` 脚本与声明式直调工具默认已自动捕获 `stdout`）。 |
+| `tool_concurrency` | `1` | 模型单次返回多个工具调用时的最大并发数。默认 `1`（严格串行）以保证读写等副作用顺序一致并避免终端输出交错；仅当全部为只读并行查询工具时建议调大至 `2–4`。 |
 
 ![aichat-tool](https://github.com/user-attachments/assets/7459a111-7258-4ef0-a2dd-624d0f1b4f92)
 
@@ -260,7 +292,7 @@ AI Agent = 指令（Prompt）+ 工具（Function Callings）+ 文档（RAG）。
 
 ![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
 
-命令行：`--agent/-a [AGENT]`、`--agent-variable <NAME> <VALUE>`、`--update-agent-config [AGENT]`、`--delete-agent-data [AGENT]`、`--list-agents`。
+命令行：`--agent/-a [AGENT]`、`--add-agent [AGENT]`、`--agent-variable <NAME> <VALUE>`、`--update-agent [AGENT]`、`--update-agent-config [AGENT]`、`--delete-agent [AGENT]`、`--delete-agent-data [AGENT]`、`--list-agents`。
 
 ### 本地服务能力
 
@@ -342,7 +374,7 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 ```
 
 - **PowerShell + `PSFzf` / `MenuComplete` 提示：** 将 `Invoke-Expression` 一行放在 `$PROFILE` 中其他 `Set-PSReadLineKeyHandler -Key Tab`（如 `PSFzf`）**之后**，即可在按 `<Tab>` 时直接唤起 `aichat-lg` 带实时预览的模糊选择器（其他命令会自动回退给 `Invoke-FzfTabCompletion` / `MenuComplete`）；即使放在前面，多级补全列表也会正常接入 `PSFzf` / `MenuComplete`。
-- **源码构建提示：** 请确保 `$PATH` 中的 `aichat-lg` 与 `--completions` 调用的是同一份最新编译产物。
+- **源码构建提示：** 执行 `cargo build --release` 后请将最新二进制安装到 `$PATH`（如 `cargo install --path . --force`）并重新加载补全脚本，确保 `<Tab>` 补全与新增参数保持同步。
 - **动态调整补全行为（无需重新加载补全脚本，改完即生效）：**
   - `aichat-lg --config set multi_level_completion true|false` — 开关多级 `<Tab>` 补全（默认 `true`）
   - `aichat-lg --config set completion_picker auto|always|never` — 切换模糊选择器策略：`auto` 智能路由 / `always` 优先选择器 / `never` 仅行内列表（默认 `auto`）
@@ -355,8 +387,9 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 | 供应商 | `--add-provider`、`--update-provider`、`--delete-provider`、`--list-providers` |
 | 会话 | `-s/--session`、`--temp-session`（`--ts`）、`--empty-session`、`--save-session`、`--update-session`、`--delete-session`、`--list-sessions` |
 | 角色 | `-r/--role`、`--add-role [ROLE] [TEXT]`、`--update-role`、`--delete-role`、`--list-roles` |
-| 智能体 | `-a/--agent`、`--agent-variable <NAME> <VALUE>`、`--update-agent-config`、`--delete-agent-data`、`--list-agents` |
-| RAG | `--rag`、`--rebuild-rag`、`--delete-rag`、`--list-rags` |
+| 智能体 | `-a/--agent`、`--add-agent`、`--agent-variable <NAME> <VALUE>`、`--update-agent`、`--update-agent-config`、`--delete-agent`、`--delete-agent-data`、`--list-agents` |
+| 工具调用 | `--use-tools`/`--tools`、`--add-tool`、`--update-tool`、`--inspect-tool`、`--dump-tools`、`--test-tool`、`--delete-tool`、`--list-tools` |
+| RAG | `--rag`、`--add-rag`、`--update-rag`、`--init-rag`、`--rebuild-rag`、`--delete-rag`、`--list-rags` |
 | 宏 | `--macro`、`--add-macro`、`--update-macro`、`--delete-macro`、`--list-macros` |
 | 通用 | `--config [ARGS]`、`--guide [TOPIC]`、`--doctor`、`--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
 

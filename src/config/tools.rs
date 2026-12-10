@@ -1,25 +1,41 @@
 use super::*;
 use crate::function::{
-    eval_tool_calls, resolve_function_binary, sanitize_param_ident, FunctionDeclaration,
-    JsonSchema, ToolCall,
+    eval_tool_calls, is_declaration_runnable, resolve_function_binary, FunctionDeclaration,
+    JsonSchema, StoredFunctionDeclaration, ToolBuildMeta, ToolCall, ToolOutputMode, ToolSource,
 };
 use crate::i18n::{localized_confirm, localized_multiselect, localized_select, msg_required, tr};
+use crate::tool_script::{
+    format_schema_type_compact, parse_type_spec_to_schema, parse_typed_default,
+    validate_tool_ident, DISCOVERABLE_SCRIPT_EXTS,
+};
+use std::io::{self, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-enum SkeletonLang {
+enum ScriptLang {
     Python,
     PowerShell,
-    Cmd,
     Bash,
+    JavaScript,
 }
 
-#[derive(Debug, Clone)]
+impl ScriptLang {
+    fn ext(self) -> &'static str {
+        match self {
+            Self::Python => "py",
+            Self::PowerShell => "ps1",
+            Self::Bash => "sh",
+            Self::JavaScript => "js",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct ParamMeta {
     name: String,
-    json_type: String,
+    schema: JsonSchema,
     description: String,
     required: bool,
+    default: Option<serde_json::Value>,
     cli_flag: Option<String>,
 }
 
@@ -175,39 +191,61 @@ impl Config {
         ));
         lines.push(format!(
             "{}: {}",
-            tr("declarations", "声明文件"),
-            Self::functions_file().display()
+            tr("tools_dir", "工具目录"),
+            Self::functions_tools_dir().display()
         ));
-        lines.push(format!(
-            "{}: {}",
-            tr("bin_dir", "可执行脚本目录"),
-            Self::functions_bin_dir().display()
-        ));
+        if Self::functions_file().exists() {
+            lines.push(format!(
+                "{}: {}",
+                tr("legacy_functions_json", "兼容声明 (legacy)"),
+                Self::functions_file().display()
+            ));
+        }
+        if Self::functions_bin_dir().is_dir() {
+            lines.push(format!(
+                "{}: {}",
+                tr("legacy_bin_dir", "兼容脚本目录 (legacy)"),
+                Self::functions_bin_dir().display()
+            ));
+        }
 
         let decls = self.functions.declarations();
-        let bin_dirs = vec![Self::functions_bin_dir()];
+        let search_dirs = vec![Self::functions_tools_dir(), Self::functions_bin_dir()];
         if decls.is_empty() {
             lines.push(format!(
                 "\n{}",
                 tr(
-                    "(No tools declared yet. Run `aichat-lg --add-tool` to create functions.json entry and a parameter-extracting script skeleton in functions/bin/.)",
-                    "（尚未配置任何工具。运行 `aichat-lg --add-tool` 填写参数，自动生成 functions.json 声明和 functions/bin/ 参数提取脚本骨架。）"
+                    "(No tools found yet. Run `aichat-lg --add-tool` to bind an existing CLI or create an auto-declared script in functions/tools/.)",
+                    "（尚未发现任何工具。运行 `aichat-lg --add-tool` 绑定现成命令或创建带 `@tool` 头的单文件脚本到 functions/tools/。）"
                 )
             ));
         } else {
             lines.push(format!(
                 "\n{} ({}):",
-                tr("Declared Tools", "已声明工具"),
+                tr("Available Tools", "可用工具"),
                 decls.len()
             ));
             for decl in decls {
-                let status = if resolve_function_binary(&decl.name, &bin_dirs).is_some() {
-                    "✓"
-                } else {
-                    "✗"
-                };
+                let ok = is_declaration_runnable(decl, &search_dirs);
+                let status = if ok { "✓" } else { "✗" };
+                let badge = decl.source.badge();
                 let first_line = decl.description.lines().next().unwrap_or("").trim();
-                lines.push(format!("  {status} {:<20} {first_line}", decl.name));
+                lines.push(format!(
+                    "  {status} {:<20} {:<13}  {first_line}",
+                    decl.name, badge
+                ));
+            }
+        }
+
+        let warnings = self.functions.warnings();
+        if !warnings.is_empty() {
+            lines.push(format!(
+                "\n{} ({}):",
+                tr("Declaration / Script Parse Errors", "声明 / 脚本解析错误"),
+                warnings.len()
+            ));
+            for w in warnings {
+                lines.push(format!("  ✗ {w}"));
             }
         }
 
@@ -223,9 +261,213 @@ impl Config {
         lines.join("\n")
     }
 
-    /// Guide the user to define tool parameters, update `functions/functions.json`,
-    /// and generate a clean executable script skeleton in `functions/bin/` that
-    /// pre-extracts every declared parameter into local variables and writes back to `$LLM_OUTPUT`.
+    /// Return the final merged JSON declarations array (exact LLM API payload,
+    /// without local `x_tool` metadata).
+    /// When an agent or `use_tools` filter is active, dumps the exact merged set that
+    /// would be sent to the model; otherwise dumps all loaded global declarations.
+    pub fn dump_tools_json(&self) -> Result<String> {
+        let role = self.extract_role();
+        let decls: Vec<FunctionDeclaration> = if self.agent.is_some() || role.use_tools().is_some()
+        {
+            let mut merged = Vec::new();
+            if let Some(use_tools) = role.use_tools() {
+                let mut names: HashSet<String> = HashSet::new();
+                let all_names: HashSet<String> = self
+                    .functions
+                    .declarations()
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .collect();
+                if use_tools == "all" {
+                    names.extend(all_names);
+                } else {
+                    for item in use_tools.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(mapped) = self.mapping_tools.get(item) {
+                            for target in mapped.split(',').map(str::trim).filter(|s| !s.is_empty())
+                            {
+                                if all_names.contains(target) {
+                                    names.insert(target.to_string());
+                                }
+                            }
+                        } else if all_names.contains(item) {
+                            names.insert(item.to_string());
+                        }
+                    }
+                }
+                merged.extend(
+                    self.functions
+                        .declarations()
+                        .iter()
+                        .filter(|d| names.contains(&d.name))
+                        .cloned(),
+                );
+            }
+            if let Some(agent) = &self.agent {
+                let mut agent_fns: Vec<FunctionDeclaration> =
+                    agent.functions().declarations().to_vec();
+                if let Some(filter_spec) = agent.agent_tools() {
+                    let trimmed = filter_spec.trim();
+                    if trimmed.eq_ignore_ascii_case("none") {
+                        agent_fns.clear();
+                    } else if !trimmed.is_empty() && trimmed != "all" {
+                        let allowed: HashSet<&str> = trimmed
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        agent_fns.retain(|f| allowed.contains(f.name.as_str()));
+                    }
+                }
+                let seen: HashSet<String> = agent_fns.iter().map(|d| d.name.clone()).collect();
+                agent_fns.extend(merged.into_iter().filter(|d| !seen.contains(&d.name)));
+                merged = agent_fns;
+            }
+            merged
+        } else {
+            self.functions.declarations().to_vec()
+        };
+        Ok(serde_json::to_string_pretty(&decls)?)
+    }
+
+    /// Inspect a tool's provenance, runtime target, and the exact pure JSON Schema sent to the LLM.
+    /// Does not write any files to disk.
+    pub fn inspect_tool(config: &GlobalConfig, name_arg: Option<&str>) -> Result<()> {
+        config.write().reload_functions()?;
+        let decls = config.read().functions.declarations().to_vec();
+        if decls.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No tools found. Run `aichat-lg --add-tool` or place an `@tool` script in functions/tools/.",
+                    "尚未发现任何工具。请运行 `aichat-lg --add-tool`，或直接将带 `@tool` 头的脚本放入 functions/tools/。"
+                )
+            );
+        }
+
+        let tool_name = match name_arg {
+            Some(n) => n.trim().to_string(),
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Pass `--inspect-tool <NAME>` in non-interactive mode.",
+                            "非交互模式下请指定 `--inspect-tool <工具名>`。"
+                        )
+                    );
+                }
+                let names: Vec<String> = decls.iter().map(|d| d.name.clone()).collect();
+                localized_select(tr("Select tool to inspect:", "选择要检查的工具："), names)
+                    .prompt()?
+            }
+        };
+
+        let Some(decl) = decls.into_iter().find(|d| d.name == tool_name) else {
+            bail!("{} '{tool_name}'", tr("Tool not found:", "未找到工具："));
+        };
+
+        let search_dirs = vec![Self::functions_tools_dir(), Self::functions_bin_dir()];
+        let runnable = is_declaration_runnable(&decl, &search_dirs);
+        println!(
+            "{}: {}  {}  [{}]",
+            tr("Tool", "工具"),
+            decl.name,
+            decl.source.badge(),
+            if runnable {
+                tr("ready ✓", "就绪 ✓")
+            } else {
+                tr("target missing ✗", "执行目标缺失 ✗")
+            }
+        );
+        if let Some(p) = decl.source.path() {
+            println!("{}: {}", tr("Source file", "来源文件"), p.display());
+        } else {
+            println!(
+                "{}: {}",
+                tr("Source file", "来源文件"),
+                Self::functions_file().display()
+            );
+        }
+        println!(
+            "{}: {}",
+            tr("Output mode", "输出模式"),
+            decl.output_mode.as_str()
+        );
+
+        match &decl.source {
+            ToolSource::DeclarativeCli { .. } => {
+                if let Some(meta) = &decl.tool_meta {
+                    if let Some(cmd) = meta.effective_command() {
+                        println!("{}: {cmd}", tr("Command", "直调命令"));
+                    }
+                    if let Some(interp) = &meta.interpreter {
+                        println!("{}: {interp}", tr("Interpreter", "显式解释器"));
+                    }
+                    if !meta.args.is_empty() {
+                        println!("{}: {:?}", tr("Extra args", "固定参数"), meta.args);
+                    }
+                    if let Some(cwd) = &meta.cwd {
+                        println!("{}: {cwd}", tr("Working dir", "工作目录"));
+                    }
+                    if let Some(stdin_p) = &meta.stdin_param {
+                        println!("{}: {stdin_p}", tr("Stdin param", "标准输入参数"));
+                    }
+                    if !meta.cli_flags.is_empty() {
+                        let pairs: Vec<String> = meta
+                            .cli_flags
+                            .iter()
+                            .map(|(k, v)| format!("{k} -> {v}"))
+                            .collect();
+                        println!(
+                            "{}: {}",
+                            tr("CLI flags", "参数选项映射"),
+                            pairs.join(", ")
+                        );
+                    }
+                }
+            }
+            ToolSource::Script { path } => {
+                println!("{}: {}", tr("Exec target", "执行脚本"), path.display());
+            }
+            ToolSource::ExplicitJson {
+                override_script, ..
+            } => {
+                if let Some(script) = override_script {
+                    println!(
+                        "{}: {} ({})",
+                        tr("Exec target", "执行脚本"),
+                        script.display(),
+                        tr("schema overridden by JSON", "声明已被同名 JSON 覆盖")
+                    );
+                } else if let Some(bin) = resolve_function_binary(&decl.name, &search_dirs) {
+                    println!("{}: {}", tr("Exec target", "执行目标"), bin.display());
+                }
+            }
+            ToolSource::LegacyJson => {
+                let legacy_dirs = vec![Self::functions_bin_dir(), Self::functions_tools_dir()];
+                if let Some(bin) = resolve_function_binary(&decl.name, &legacy_dirs) {
+                    println!("{}: {}", tr("Exec target", "执行目标"), bin.display());
+                }
+            }
+            ToolSource::External { provider } => {
+                println!("{}: {provider}", tr("External provider", "外部提供方"));
+            }
+        }
+
+        println!(
+            "\n{}:",
+            tr(
+                "LLM API JSON Schema (exact payload sent to model)",
+                "发送给大模型的纯 JSON Schema（不含本地 x_tool 配置）"
+            )
+        );
+        println!("{}", serde_json::to_string_pretty(&decl)?);
+        Ok(())
+    }
+
+    /// Dual-track interactive tool creation under the single `functions/tools/` workspace:
+    /// - Track A (Declarative CLI): save `functions/tools/<name>.json` with native Rust command execution (zero wrapper script).
+    /// - Track B (Script-First): create a minimal single-file starter script in `functions/tools/<name>.<ext>` with `@tool` header (zero JSON file).
     pub fn add_tool(config: &GlobalConfig, name_arg: Option<&str>) -> Result<String> {
         if !*IS_STDOUT_TERMINAL {
             bail!(
@@ -237,63 +479,46 @@ impl Config {
             );
         }
 
-        let functions_file = Self::functions_file();
-        let bin_dir = Self::functions_bin_dir();
-        create_dir_all(&bin_dir)
-            .with_context(|| format!("Failed to create '{}'", bin_dir.display()))?;
+        let tools_dir = Self::functions_tools_dir();
+        create_dir_all(&tools_dir)
+            .with_context(|| format!("Failed to create '{}'", tools_dir.display()))?;
 
-        let mut existing: Vec<FunctionDeclaration> = if functions_file.exists() {
-            let content = read_to_string(&functions_file)?;
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            vec![]
-        };
+        config.write().reload_functions()?;
+        let existing = config.read().functions.clone();
 
-        let tool_name = match name_arg {
-            Some(n) => {
-                let t = n.trim();
-                if t.is_empty()
-                    || !t
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                {
-                    bail!(
-                        "{}",
-                        tr(
-                            "Invalid tool name (use ASCII letters, digits, '_' or '-').",
-                            "无效的工具名称（仅支持英文字母、数字、下划线或短横线）。"
-                        )
-                    );
-                }
-                t.to_string()
+        let opt_cli = tr(
+            "Bind existing CLI / script (Declarative JSON — no coding, no wrapper script)",
+            "绑定现成命令行工具/脚本（声明式直调 JSON — 无需写代码、不生成包装脚本）",
+        );
+        let opt_script = tr(
+            "Create custom script tool (Script-First — single file with @tool header, auto-declared)",
+            "创建自定义脚本工具（脚本优先 — 单文件带 @tool 注释头，自动提取声明，免手写 JSON）",
+        );
+        let mode = localized_select(
+            tr("How do you want to create this tool?", "请选择工具创建方式："),
+            vec![opt_cli, opt_script],
+        )
+        .prompt()?;
+
+        let tool_name = prompt_tool_name(name_arg)?;
+
+        if existing.contains(&tool_name) {
+            let overwrite = localized_confirm(
+                &format!(
+                    "{} '{tool_name}'?",
+                    tr(
+                        "Tool already exists. Overwrite",
+                        "同名工具已存在，是否覆盖："
+                    )
+                ),
+                false,
+            )
+            .prompt()?;
+            if !overwrite {
+                println!("{}", tr("Canceled.", "已取消。"));
+                return Ok(tool_name);
             }
-            None => Text::new(tr(
-                "Tool name (e.g. query_db, check_service):",
-                "输入工具名称（仅限英文/数字/下划线，如 query_db、check_service）：",
-            ))
-            .with_validator(|s: &str| {
-                let t = s.trim();
-                if t.is_empty() {
-                    Ok(Validation::Invalid(msg_required().into()))
-                } else if !t
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                {
-                    Ok(Validation::Invalid(
-                        tr(
-                            "Use only ASCII letters, digits, '_' or '-'",
-                            "仅支持英文字母、数字、下划线或短横线",
-                        )
-                        .into(),
-                    ))
-                } else {
-                    Ok(Validation::Valid)
-                }
-            })
-            .prompt()?
-            .trim()
-            .to_string(),
-        };
+        }
 
         let description = Text::new(tr(
             "Tool description (tells the LLM when to call this tool):",
@@ -310,200 +535,68 @@ impl Config {
         .trim()
         .to_string();
 
-        let mut props = IndexMap::new();
-        let mut required_fields = Vec::new();
-        let mut params_meta = Vec::new();
+        if mode == opt_script {
+            let lang = pick_script_language()?;
+            // Remove stale companion files for the same tool name in tools/ so source stays single-file
+            let script_path = write_starter_script(&tools_dir, &tool_name, &description, lang)?;
 
-        while localized_confirm(
-            if params_meta.is_empty() {
+            if localized_confirm(
                 tr(
-                    "Add an input parameter for this tool?",
-                    "是否为该工具添加一个输入参数？",
-                )
-            } else {
-                tr(
-                    "Add another input parameter?",
-                    "是否继续添加下一个输入参数？",
-                )
-            },
-            params_meta.is_empty(),
-        )
-        .prompt()?
-        {
-            let pname = Text::new(tr("Parameter name (ASCII):", "参数名（英文标识符）："))
-                .with_validator(|s: &str| {
-                    let t = s.trim();
-                    if t.is_empty() {
-                        Ok(Validation::Invalid(msg_required().into()))
-                    } else if !t
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                    {
-                        Ok(Validation::Invalid(
-                            tr(
-                                "Use only ASCII letters, digits, '_' or '-'",
-                                "仅支持英文字母、数字、下划线或短横线",
-                            )
-                            .into(),
-                        ))
-                    } else {
-                        Ok(Validation::Valid)
-                    }
-                })
-                .prompt()?
-                .trim()
-                .to_string();
-            let ptype = localized_select(
-                tr("Parameter JSON type:", "参数 JSON 类型："),
-                vec!["string", "number", "integer", "boolean"],
-            )
-            .prompt()?;
-            let pdesc = Text::new(tr("Parameter description:", "参数说明："))
-                .with_default(&pname)
-                .prompt()?
-                .trim()
-                .to_string();
-            let is_req = localized_confirm(
-                tr("Is this parameter required?", "该参数是否为必填？"),
+                    "Open the new script in your external editor now?",
+                    "是否立即用外部编辑器打开该脚本编写逻辑？",
+                ),
                 true,
             )
-            .prompt()?;
-            let cli_flag = prompt_param_cli_flag(&pname, ptype)?;
+            .prompt()?
+            {
+                if let Ok(editor) = config.read().editor() {
+                    edit_file(&editor, &script_path)?;
+                }
+            }
 
-            props.insert(
-                pname.clone(),
-                JsonSchema {
-                    type_value: Some(ptype.to_string()),
-                    description: Some(pdesc.clone()),
-                    properties: None,
-                    items: None,
-                    any_of: None,
-                    enum_value: None,
-                    default: None,
-                    required: None,
-                },
+            config.write().reload_functions()?;
+            println!(
+                "✓ {} '{tool_name}'\n  {}: {}",
+                tr("Created script tool (auto-declared)", "已创建单文件脚本工具（自动提取声明）"),
+                tr("Script file", "脚本文件"),
+                script_path.display()
             );
-            if is_req && !required_fields.contains(&pname) {
-                required_fields.push(pname.clone());
-            }
-            params_meta.push(ParamMeta {
-                name: pname,
-                json_type: ptype.to_string(),
-                description: pdesc,
-                required: is_req,
-                cli_flag,
-            });
+            print_tool_next_steps(&tool_name);
+            return Ok(tool_name);
         }
 
-        let target_cmd = prompt_target_command()?;
-        let lang = pick_skeleton_language()?;
+        // Track B: Declarative CLI binding (Rust-native execution, zero wrapper scripts)
+        let params_meta = prompt_params_bulk(None)?;
+        let command = prompt_required_command(None)?;
+        let interpreter = prompt_optional_interpreter(None)?;
+        let cwd = prompt_optional_cwd(None)?;
+        let stdin_param = prompt_optional_stdin_param(&params_meta, None)?;
 
-        let decl = FunctionDeclaration {
-            name: tool_name.clone(),
-            description,
-            parameters: JsonSchema {
-                type_value: Some("object".into()),
-                description: None,
-                properties: Some(props),
-                items: None,
-                any_of: None,
-                enum_value: None,
-                default: None,
-                required: if required_fields.is_empty() {
-                    None
-                } else {
-                    Some(required_fields)
-                },
-            },
-            agent: false,
-        };
-
-        if let Some(pos) = existing.iter().position(|d| d.name == tool_name) {
-            let overwrite = localized_confirm(
-                &format!(
-                    "{} '{tool_name}'?",
-                    tr(
-                        "Tool already exists. Overwrite declaration & skeleton script for",
-                        "工具已存在，是否覆盖 functions.json 声明与脚本骨架："
-                    )
-                ),
-                false,
-            )
-            .prompt()?;
-            if !overwrite {
-                println!("{}", tr("Canceled.", "已取消。"));
-                return Ok(tool_name);
-            }
-            existing[pos] = decl;
-        } else {
-            existing.push(decl);
-        }
-
-        let json_out = serde_json::to_string_pretty(&existing)?;
-        write_file_atomic(&functions_file, json_out.as_bytes(), false)?;
-
-        let script_path = write_tool_skeleton(
-            &bin_dir,
+        let decl = build_declarative_cli_declaration(
             &tool_name,
+            &description,
             &params_meta,
-            target_cmd.as_deref(),
-            lang,
-        )?;
-
-        let open_default = target_cmd.is_none();
-        if localized_confirm(
-            if target_cmd.is_some() {
-                tr(
-                    "Generated runnable script. Open it in your external editor to inspect/tweak?",
-                    "已生成可直接运行的脚本，是否用外部编辑器打开查看或微调？",
-                )
-            } else {
-                tr(
-                    "Open the generated script skeleton in your external editor now?",
-                    "是否立即用外部编辑器打开脚本骨架以填入实际工具路径？",
-                )
-            },
-            open_default,
-        )
-        .prompt()?
-        {
-            if let Ok(editor) = config.read().editor() {
-                edit_file(&editor, &script_path)?;
-            }
-        }
-
-        config.write().functions = Functions::init(&functions_file)?;
+            &command,
+            interpreter.as_deref(),
+            cwd.as_deref(),
+            stdin_param.as_deref(),
+            None,
+        );
+        let decl_path = save_split_tool_declaration(&decl)?;
+        config.write().reload_functions()?;
 
         println!(
             "✓ {} '{tool_name}'\n  {}: {}\n  {}: {}",
             tr(
-                "Generated tool declaration & skeleton",
-                "已生成工具声明与单文件脚本骨架"
+                "Created declarative CLI tool (Rust-native execution, no wrapper script)",
+                "已创建声明式直调工具（Rust 原生执行，无中间包装脚本）"
             ),
-            tr("Declaration (functions.json)", "声明文件 (functions.json)"),
-            functions_file.display(),
-            tr(
-                "Executable skeleton (edit this file)",
-                "可执行脚本骨架（直接编辑此文件即可）"
-            ),
-            script_path.display()
+            tr("Declaration", "声明文件"),
+            decl_path.display(),
+            tr("Command", "直调命令"),
+            command
         );
-        println!(
-            "  {}: aichat-lg --update-tool {tool_name}",
-            tr(
-                "Edit or regenerate skeleton anytime",
-                "随时编辑或重新生成骨架"
-            )
-        );
-        println!(
-            "  {}: aichat-lg --test-tool {tool_name}",
-            tr("Test locally (0 tokens)", "本地免费测试")
-        );
-        println!(
-            "  {}: aichat-lg --use-tools {tool_name} \"...\"   ({})",
-            tr("Use with LLM", "配合模型使用"),
-            tr("or in REPL: .tools", "或在 REPL 中输入：.tools")
-        );
+        print_tool_next_steps(&tool_name);
         Ok(tool_name)
     }
 
@@ -517,36 +610,19 @@ impl Config {
                 )
             );
         }
-        let functions_file = Self::functions_file();
-        let mut existing: Vec<FunctionDeclaration> = if functions_file.exists() {
-            let content = read_to_string(&functions_file)
-                .with_context(|| format!("Failed to read '{}'", functions_file.display()))?;
-            serde_json::from_str(&content).with_context(|| {
-                format!(
-                    "{} '{}'",
-                    tr(
-                        "Invalid JSON in functions.json:",
-                        "functions.json 语法解析失败："
-                    ),
-                    functions_file.display()
-                )
-            })?
-        } else {
-            vec![]
-        };
+        config.write().reload_functions()?;
+        let existing = config.read().functions.declarations().to_vec();
         if existing.is_empty() {
             bail!(
                 "{}",
                 tr(
-                    "No tools declared yet. Run `aichat-lg --add-tool` first.",
+                    "No tools found yet. Run `aichat-lg --add-tool` first.",
                     "尚未配置任何工具。请先运行 `aichat-lg --add-tool`。"
                 )
             );
         }
 
-        let bin_dir = Self::functions_bin_dir();
-        let bin_dirs = vec![bin_dir.clone()];
-
+        let search_dirs = vec![Self::functions_tools_dir(), Self::functions_bin_dir()];
         let tool_name = match name_arg {
             Some(name) => {
                 if !existing.iter().any(|d| d.name == name) {
@@ -558,16 +634,17 @@ impl Config {
                 let labels: Vec<String> = existing
                     .iter()
                     .map(|d| {
-                        let missing_tag = if resolve_function_binary(&d.name, &bin_dirs).is_none() {
-                            tr(" [missing skeleton]", " [缺失骨架]")
+                        let missing_tag = if !is_declaration_runnable(d, &search_dirs) {
+                            tr(" [missing target]", " [目标缺失]")
                         } else {
                             ""
                         };
                         let desc = d.description.lines().next().unwrap_or("").trim();
+                        let badge = d.source.badge();
                         if desc.is_empty() {
-                            format!("{}{missing_tag}", d.name)
+                            format!("{:<20} {badge}{missing_tag}", d.name)
                         } else {
-                            format!("{:<20}{missing_tag}  {desc}", d.name)
+                            format!("{:<20} {:<13}{missing_tag}  {desc}", d.name, badge)
                         }
                     })
                     .collect();
@@ -582,109 +659,192 @@ impl Config {
             }
         };
 
-        let opt_script = tr(
-            "Edit script skeleton in external editor",
-            "用外部编辑器编辑工具脚本骨架",
-        );
-        let opt_regen = tr(
-            "Regenerate script skeleton from functions.json",
-            "根据 functions.json 重新生成脚本骨架",
-        );
-        let opt_desc = tr("Update tool description", "修改工具功能描述");
-        let opt_schema = tr(
-            "Edit functions.json declaration file",
-            "用外部编辑器编辑 functions.json 声明",
-        );
-        let action = localized_select(
-            &format!(
-                "{} '{tool_name}':",
-                tr("How to update tool", "如何修改工具")
-            ),
-            vec![opt_script, opt_regen, opt_desc, opt_schema],
-        )
-        .prompt()?;
-
-        if action == opt_regen {
-            let decl = existing
-                .iter()
-                .find(|d| d.name == tool_name)
-                .ok_or_else(|| {
-                    anyhow!("{} '{tool_name}'", tr("Tool not found:", "未找到工具："))
-                })?;
-            return regenerate_tool_skeleton(config, &functions_file, decl);
-        }
+        let decl = existing
+            .iter()
+            .find(|d| d.name == tool_name)
+            .cloned()
+            .ok_or_else(|| anyhow!("{} '{tool_name}'", tr("Tool not found:", "未找到工具：")))?;
 
         let editor = config.read().editor()?;
-        if action == opt_script {
-            let script_path = find_editable_tool_script(&bin_dir, &tool_name);
-            edit_file(&editor, &script_path)?;
-        } else if action == opt_desc {
-            if let Some(decl) = existing.iter_mut().find(|d| d.name == tool_name) {
-                let new_desc = Text::new(tr(
-                    "New tool description (Enter to keep current):",
-                    "输入新的工具功能描述（直接回车保留当前）：",
-                ))
-                .with_default(&decl.description)
-                .prompt()?
-                .trim()
-                .to_string();
-                if !new_desc.is_empty() {
-                    decl.description = new_desc;
-                    let json_out = serde_json::to_string_pretty(&existing)?;
-                    write_file_atomic(&functions_file, json_out.as_bytes(), false)?;
+
+        match &decl.source {
+            ToolSource::Script { path } => {
+                let opt_edit_script = tr(
+                    "Edit script in external editor (comments & code together)",
+                    "用外部编辑器编辑脚本文件（注解与代码同文件修改，保存即生效）",
+                );
+                let opt_inspect = tr("Inspect parsed JSON Schema", "查看自动提取的 JSON Schema");
+                let opt_override = tr(
+                    "Export an explicit JSON override file (functions/tools/<name>.json)",
+                    "导出同名 JSON 覆写文件（functions/tools/<name>.json，仅高级微调需要）",
+                );
+                let action = localized_select(
+                    &format!(
+                        "{} '{tool_name}' [script]:",
+                        tr("How to update tool", "如何修改工具")
+                    ),
+                    vec![opt_edit_script, opt_inspect, opt_override],
+                )
+                .prompt()?;
+
+                if action == opt_edit_script {
+                    edit_file(&editor, path)?;
+                } else if action == opt_inspect {
+                    return Self::inspect_tool(config, Some(&tool_name));
+                } else {
+                    let out_path = save_split_tool_declaration(&decl)?;
+                    println!(
+                        "✓ {} -> {}",
+                        tr("Exported JSON override", "已导出 JSON 覆写文件"),
+                        out_path.display()
+                    );
+                    edit_file(&editor, &out_path)?;
                 }
             }
-        } else {
-            edit_file(&editor, &functions_file)?;
-            let updated_content = read_to_string(&functions_file)?;
-            let updated_decls: Vec<FunctionDeclaration> = serde_json::from_str(&updated_content)
-                .with_context(|| {
-                    format!(
-                        "{} '{}'",
-                        tr(
-                            "Invalid JSON in functions.json:",
-                            "functions.json 语法解析失败："
-                        ),
-                        functions_file.display()
-                    )
-                })?;
-            if let Some(decl) = updated_decls.iter().find(|d| d.name == tool_name) {
-                if localized_confirm(
+            ToolSource::DeclarativeCli { json_path } => {
+                let opt_edit_full = tr(
+                    "Re-edit full declarative CLI config (description, params, command, cwd, stdin)",
+                    "重新编辑完整声明式配置（描述 / 参数表 / 命令 / 工作目录 / stdin）",
+                );
+                let opt_desc = tr("Update tool description only", "仅修改工具功能描述");
+                let opt_json = tr(
+                    "Edit declaration JSON in external editor",
+                    "用外部编辑器直接编辑声明 JSON 文件",
+                );
+                let opt_inspect = tr("Inspect final JSON Schema", "查看最终 JSON Schema");
+                let action = localized_select(
                     &format!(
-                        "{} '{tool_name}'?",
-                        tr(
-                            "Regenerate script skeleton from the updated functions.json for",
-                            "是否根据刚修改的 functions.json 重新生成脚本骨架："
-                        )
+                        "{} '{tool_name}' [cli]:",
+                        tr("How to update tool", "如何修改工具")
                     ),
-                    false,
+                    vec![opt_edit_full, opt_desc, opt_json, opt_inspect],
                 )
-                .prompt()?
-                {
-                    return regenerate_tool_skeleton(config, &functions_file, decl);
+                .prompt()?;
+
+                if action == opt_edit_full {
+                    reedit_declarative_cli_tool(config, &decl)?;
+                    return Ok(());
+                } else if action == opt_desc {
+                    update_json_description(&decl)?;
+                } else if action == opt_json {
+                    edit_file(&editor, json_path)?;
+                } else {
+                    return Self::inspect_tool(config, Some(&tool_name));
                 }
+            }
+            ToolSource::ExplicitJson {
+                json_path,
+                override_script,
+            } => {
+                let opt_json = tr(
+                    "Edit declaration JSON in external editor",
+                    "用外部编辑器编辑声明 JSON 文件",
+                );
+                let opt_script = tr(
+                    "Edit companion script in external editor",
+                    "用外部编辑器编辑对应脚本文件",
+                );
+                let opt_bind_cli = tr(
+                    "Configure as declarative CLI tool (bind command directly)",
+                    "改为声明式直调工具（直接绑定命令，无需包装脚本）",
+                );
+                let opt_desc = tr("Update tool description only", "仅修改工具功能描述");
+
+                let mut options = vec![opt_json, opt_desc, opt_bind_cli];
+                let resolved_script = override_script
+                    .clone()
+                    .or_else(|| resolve_function_binary(&tool_name, &search_dirs));
+                if resolved_script.is_some() {
+                    options.insert(1, opt_script);
+                }
+
+                let action = localized_select(
+                    &format!(
+                        "{} '{tool_name}':",
+                        tr("How to update tool", "如何修改工具")
+                    ),
+                    options,
+                )
+                .prompt()?;
+
+                if action == opt_json {
+                    edit_file(&editor, json_path)?;
+                } else if action == opt_script {
+                    if let Some(script_path) = resolved_script {
+                        edit_file(&editor, &script_path)?;
+                    }
+                } else if action == opt_bind_cli {
+                    reedit_declarative_cli_tool(config, &decl)?;
+                    return Ok(());
+                } else {
+                    update_json_description(&decl)?;
+                }
+            }
+            ToolSource::LegacyJson => {
+                let opt_edit_legacy = tr(
+                    "Edit legacy functions.json in external editor",
+                    "用外部编辑器编辑旧版 functions.json",
+                );
+                let opt_migrate = tr(
+                    "Migrate declaration into functions/tools/<name>.json",
+                    "迁移该声明到独立文件 functions/tools/<name>.json",
+                );
+                let opt_script = tr(
+                    "Edit executable/script in external editor",
+                    "用外部编辑器编辑对应可执行脚本",
+                );
+                let legacy_dirs = vec![Self::functions_bin_dir(), Self::functions_tools_dir()];
+                let resolved = resolve_function_binary(&tool_name, &legacy_dirs);
+                let mut options = vec![opt_edit_legacy, opt_migrate];
+                if resolved.is_some() {
+                    options.push(opt_script);
+                }
+                let action = localized_select(
+                    &format!(
+                        "{} '{tool_name}' [legacy]:",
+                        tr("How to update tool", "如何修改工具")
+                    ),
+                    options,
+                )
+                .prompt()?;
+                if action == opt_edit_legacy {
+                    edit_file(&editor, &Self::functions_file())?;
+                } else if action == opt_migrate {
+                    let p = save_split_tool_declaration(&decl)?;
+                    println!(
+                        "✓ {} -> {}",
+                        tr("Migrated to", "已迁移至"),
+                        p.display()
+                    );
+                } else if let Some(bin_path) = resolved {
+                    edit_file(&editor, &bin_path)?;
+                }
+            }
+            ToolSource::External { provider } => {
+                bail!(
+                    "{} '{tool_name}' ({provider})",
+                    tr(
+                        "Cannot edit external provider tool locally:",
+                        "无法在本地直接编辑外部提供方工具："
+                    )
+                );
             }
         }
 
-        config.write().functions = Functions::init(&functions_file)?;
+        config.write().reload_functions()?;
         println!("✓ {} '{tool_name}'.", tr("Updated tool", "已更新工具"));
         Ok(())
     }
 
     pub fn delete_tool(config: &GlobalConfig, name_arg: Option<&str>) -> Result<()> {
-        let functions_file = Self::functions_file();
-        let mut existing: Vec<FunctionDeclaration> = if functions_file.exists() {
-            let content = read_to_string(&functions_file)?;
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            vec![]
-        };
+        config.write().reload_functions()?;
+        let existing = config.read().functions.declarations().to_vec();
         if existing.is_empty() {
             bail!(
                 "{}",
                 tr(
-                    "No tools declared to delete.",
-                    "当前没有可删除的已声明工具。"
+                    "No tools found to delete.",
+                    "当前没有可删除的工具。"
                 )
             );
         }
@@ -728,27 +888,67 @@ impl Config {
             }
         };
 
-        let target_set: HashSet<&str> = targets.iter().map(|s| s.as_str()).collect();
-        existing.retain(|d| !target_set.contains(d.name.as_str()));
-        let json_out = serde_json::to_string_pretty(&existing)?;
-        write_file_atomic(&functions_file, json_out.as_bytes(), false)?;
-
-        let bin_dir = Self::functions_bin_dir();
+        // Delete exact source script paths (handles scripts using custom `@name`)
         for name in &targets {
-            if let Some(bin_path) = resolve_function_binary(name, std::slice::from_ref(&bin_dir)) {
-                let _ = remove_file(&bin_path);
-            }
-            for ext in [
-                "", ".cmd", ".bat", ".ps1", ".py", ".sh", ".js", ".mjs", ".cjs",
-            ] {
-                let p = bin_dir.join(format!("{name}{ext}"));
-                if p.exists() && p.is_file() {
-                    let _ = remove_file(&p);
+            if let Some(decl) = existing.iter().find(|d| &d.name == name) {
+                match &decl.source {
+                    ToolSource::Script { path } => {
+                        if path.is_file() {
+                            let _ = remove_file(path);
+                        }
+                    }
+                    ToolSource::DeclarativeCli { json_path } => {
+                        if json_path != &Self::functions_file() && json_path.is_file() {
+                            let _ = remove_file(json_path);
+                        }
+                    }
+                    ToolSource::ExplicitJson {
+                        json_path,
+                        override_script,
+                    } => {
+                        if json_path.is_file() {
+                            let _ = remove_file(json_path);
+                        }
+                        if let Some(sp) = override_script {
+                            if sp.is_file() {
+                                let _ = remove_file(sp);
+                            }
+                        }
+                    }
+                    ToolSource::LegacyJson | ToolSource::External { .. } => {}
                 }
             }
         }
-        config.write().functions = Functions::init(&functions_file)?;
 
+        remove_tool_declarations(&targets)?;
+
+        // Clean up matching files in functions/tools/ and legacy functions/bin/
+        let tools_dir = Self::functions_tools_dir();
+        let bin_dir = Self::functions_bin_dir();
+        for name in &targets {
+            for ext in DISCOVERABLE_SCRIPT_EXTS {
+                let p = tools_dir.join(format!("{name}{ext}"));
+                if p.is_file() {
+                    let _ = remove_file(&p);
+                }
+            }
+            if bin_dir.is_dir() {
+                if let Some(bin_path) = resolve_function_binary(name, std::slice::from_ref(&bin_dir))
+                {
+                    let _ = remove_file(&bin_path);
+                }
+                for ext in [
+                    "", ".cmd", ".bat", ".ps1", ".py", ".sh", ".js", ".mjs", ".cjs",
+                ] {
+                    let p = bin_dir.join(format!("{name}{ext}"));
+                    if p.is_file() {
+                        let _ = remove_file(&p);
+                    }
+                }
+            }
+        }
+
+        config.write().reload_functions()?;
         println!(
             "✓ {}: {}",
             tr("Deleted tool(s)", "已删除工具"),
@@ -762,12 +962,13 @@ impl Config {
         name_arg: Option<&str>,
         abort_signal: AbortSignal,
     ) -> Result<()> {
+        config.write().reload_functions()?;
         let decls = config.read().functions.declarations().to_vec();
         if decls.is_empty() {
             bail!(
                 "{}",
                 tr(
-                    "No tools declared yet. Run `aichat-lg --add-tool` first.",
+                    "No tools found yet. Run `aichat-lg --add-tool` first.",
                     "尚未配置任何工具。请先运行 `aichat-lg --add-tool` 创建工具。"
                 )
             );
@@ -816,14 +1017,18 @@ impl Config {
                 for (pname, schema) in props {
                     let is_req = req_set.contains(pname.as_str());
                     let desc = schema.description.as_deref().unwrap_or("");
-                    let typ = schema.type_value.as_deref().unwrap_or("string");
+                    let typ = format_schema_type_compact(schema);
+                    let default_str = schema.default.as_ref().map(format_param_default_value);
                     let prompt_label = if desc.is_empty() {
                         format!("{pname} ({typ}):")
                     } else {
                         format!("{pname} ({typ} - {desc}):")
                     };
                     let mut p = Text::new(&prompt_label);
-                    if is_req {
+                    if let Some(ref def) = default_str {
+                        p = p.with_default(def);
+                    }
+                    if is_req && default_str.is_none() {
                         p = p.with_validator(|s: &str| {
                             if s.trim().is_empty() {
                                 Ok(Validation::Invalid(msg_required().into()))
@@ -835,21 +1040,8 @@ impl Config {
                     let val = p.prompt()?;
                     let trimmed = val.trim();
                     if !trimmed.is_empty() {
-                        let json_val = match typ {
-                            "integer" => trimmed
-                                .parse::<i64>()
-                                .map(serde_json::Value::from)
-                                .unwrap_or_else(|_| serde_json::Value::from(trimmed)),
-                            "number" => trimmed
-                                .parse::<f64>()
-                                .map(serde_json::Value::from)
-                                .unwrap_or_else(|_| serde_json::Value::from(trimmed)),
-                            "boolean" => trimmed
-                                .parse::<bool>()
-                                .map(serde_json::Value::from)
-                                .unwrap_or_else(|_| serde_json::Value::from(trimmed)),
-                            _ => serde_json::Value::from(trimmed),
-                        };
+                        let json_val = parse_typed_default(trimmed, schema)
+                            .unwrap_or_else(|_| serde_json::Value::from(trimmed));
                         args_map.insert(pname.clone(), json_val);
                     }
                 }
@@ -890,20 +1082,18 @@ impl Config {
                 )
             );
         }
+        config.write().reload_functions()?;
         let decls = config.read().functions.declarations().to_vec();
         if decls.is_empty() {
             println!(
                 "{}",
                 dimmed_text(tr(
-                    "No tools declared yet. Run `--add-tool` to generate functions.json and a script skeleton in functions/bin/.",
-                    "尚未配置任何工具。可立即通过向导填写参数，自动生成 functions.json 和 functions/bin/ 脚本骨架。"
+                    "No tools found in functions/tools/. Run `--add-tool` to create one.",
+                    "functions/tools/ 下尚未发现工具。可立即通过向导绑定现成命令或创建单文件脚本。"
                 ))
             );
             if localized_confirm(
-                tr(
-                    "Create your first tool skeleton now?",
-                    "是否立即创建第一个工具骨架？",
-                ),
+                tr("Create your first tool now?", "是否立即创建第一个工具？"),
                 true,
             )
             .prompt()?
@@ -915,11 +1105,7 @@ impl Config {
         }
 
         let mut options = vec![
-            tr(
-                "all — Enable all declared tools",
-                "all — 启用全部已声明工具",
-            )
-            .to_string(),
+            tr("all — Enable all tools", "all — 启用全部可用工具").to_string(),
             tr("null — Disable tools for now", "null — 暂时关闭工具调用").to_string(),
         ];
         for (alias, targets) in &config.read().mapping_tools {
@@ -927,7 +1113,7 @@ impl Config {
         }
         for d in &decls {
             let desc = d.description.lines().next().unwrap_or("").trim();
-            options.push(format!("{} — {desc}", d.name));
+            options.push(format!("{} — {} {desc}", d.name, d.source.badge()));
         }
 
         let picked = localized_multiselect(
@@ -956,143 +1142,776 @@ impl Config {
     }
 }
 
-fn regenerate_tool_skeleton(
-    config: &GlobalConfig,
-    functions_file: &Path,
-    decl: &FunctionDeclaration,
-) -> Result<()> {
-    let bin_dir = Config::functions_bin_dir();
-    create_dir_all(&bin_dir)
-        .with_context(|| format!("Failed to create '{}'", bin_dir.display()))?;
-    let bin_dirs = vec![bin_dir.clone()];
-
-    if let Some(existing_bin) = resolve_function_binary(&decl.name, &bin_dirs) {
-        let ok = localized_confirm(
-            &format!(
-                "{} '{}' ({})?",
-                tr(
-                    "Overwrite existing script for",
-                    "已有脚本文件，确认覆盖重新生成（原有自定义代码将被替换）："
-                ),
-                decl.name,
-                existing_bin.display()
-            ),
-            false,
-        )
-        .prompt()?;
-        if !ok {
-            println!("{}", tr("Canceled.", "已取消。"));
-            return Ok(());
-        }
-    }
-
-    let mut params_meta = extract_params_from_declaration(decl);
-    let mut target_cmd = None;
-    if localized_confirm(
-        tr(
-            "Configure CLI options/flags for parameters and target tool path/command?",
-            "是否为各参数配置命令行选项（如 -p）并绑定实际调用的工具路径/命令？",
-        ),
-        false,
-    )
-    .prompt()?
-    {
-        for p in &mut params_meta {
-            p.cli_flag = prompt_param_cli_flag(&p.name, &p.json_type)?;
-        }
-        target_cmd = prompt_target_command()?;
-    }
-
-    let lang = pick_skeleton_language()?;
-    let script_path = write_tool_skeleton(
-        &bin_dir,
-        &decl.name,
-        &params_meta,
-        target_cmd.as_deref(),
-        lang,
-    )?;
-    config.write().functions = Functions::init(functions_file)?;
-
+fn print_tool_next_steps(tool_name: &str) {
     println!(
-        "✓ {} '{}' -> {}",
-        tr("Regenerated script skeleton for", "已重新生成脚本骨架"),
-        decl.name,
-        script_path.display()
+        "  {}: aichat-lg --inspect-tool {tool_name}",
+        tr("Inspect schema", "查看解析结果与 Schema")
     );
+    println!(
+        "  {}: aichat-lg --test-tool {tool_name}",
+        tr("Test locally (0 tokens)", "本地免费测试")
+    );
+    println!(
+        "  {}: aichat-lg --use-tools {tool_name} \"...\"   ({})",
+        tr("Use with LLM", "配合模型使用"),
+        tr("or in REPL: .tools", "或在 REPL 中输入：.tools")
+    );
+}
 
-    let open_default = target_cmd.is_none();
-    if localized_confirm(
-        if target_cmd.is_some() {
-            tr(
-                "Generated runnable script. Open it in your external editor to inspect/tweak?",
-                "已生成可直接运行的脚本，是否用外部编辑器打开查看或微调？",
-            )
-        } else {
-            tr(
-                "Open the generated script skeleton in your external editor now?",
-                "是否立即用外部编辑器打开刚生成的脚本骨架？",
-            )
+fn prompt_tool_name(name_arg: Option<&str>) -> Result<String> {
+    match name_arg {
+        Some(n) => {
+            let t = n.trim();
+            validate_tool_ident(t).map_err(|_| {
+                anyhow!(
+                    "{}",
+                    tr(
+                        "Invalid tool name (use ASCII letters, digits, '_' or '-').",
+                        "无效的工具名称（仅支持英文字母、数字、下划线或短横线）。"
+                    )
+                )
+            })?;
+            Ok(t.to_string())
+        }
+        None => Ok(Text::new(tr(
+            "Tool name (e.g. query_db, weather):",
+            "输入工具名称（仅限英文/数字/下划线，如 query_db、weather）：",
+        ))
+        .with_validator(|s: &str| {
+            let t = s.trim();
+            if t.is_empty() {
+                Ok(Validation::Invalid(msg_required().into()))
+            } else if validate_tool_ident(t).is_err() {
+                Ok(Validation::Invalid(
+                    tr(
+                        "Use only ASCII letters, digits, '_' or '-'",
+                        "仅支持英文字母、数字、下划线或短横线",
+                    )
+                    .into(),
+                ))
+            } else {
+                Ok(Validation::Valid)
+            }
+        })
+        .prompt()?
+        .trim()
+        .to_string()),
+    }
+}
+
+fn build_declarative_cli_declaration(
+    tool_name: &str,
+    description: &str,
+    params: &[ParamMeta],
+    command: &str,
+    interpreter: Option<&str>,
+    cwd: Option<&str>,
+    stdin_param: Option<&str>,
+    prev_meta: Option<&ToolBuildMeta>,
+) -> FunctionDeclaration {
+    let mut props = IndexMap::new();
+    let mut required_fields = Vec::new();
+    let mut cli_flags = IndexMap::new();
+
+    for p in params {
+        let mut schema = p.schema.clone();
+        schema.description = Some(p.description.clone());
+        schema.default = p.default.clone();
+        props.insert(p.name.clone(), schema);
+
+        if p.required && !required_fields.contains(&p.name) {
+            required_fields.push(p.name.clone());
+        }
+        if let Some(flag) = &p.cli_flag {
+            if !flag.trim().is_empty() {
+                cli_flags.insert(p.name.clone(), flag.trim().to_string());
+            }
+        }
+    }
+
+    let meta = ToolBuildMeta {
+        command: Some(command.trim().to_string()),
+        target_cmd: None,
+        interpreter: interpreter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        args: prev_meta.map(|m| m.args.clone()).unwrap_or_default(),
+        cwd: cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        cli_flags,
+        stdin_param: stdin_param
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        env: prev_meta.map(|m| m.env.clone()).unwrap_or_default(),
+        output: prev_meta.and_then(|m| m.output.clone()),
+        skeleton_lang: None,
+    };
+
+    FunctionDeclaration {
+        name: tool_name.to_string(),
+        description: description.to_string(),
+        parameters: JsonSchema {
+            type_value: Some("object".into()),
+            properties: Some(props),
+            required: if required_fields.is_empty() {
+                None
+            } else {
+                Some(required_fields)
+            },
+            ..Default::default()
         },
-        open_default,
-    )
-    .prompt()?
-    {
-        if let Ok(editor) = config.read().editor() {
-            edit_file(&editor, &script_path)?;
+        agent: false,
+        tool_meta: Some(meta),
+        source: ToolSource::DeclarativeCli {
+            json_path: Config::tool_declaration_file(tool_name),
+        },
+        output_mode: ToolOutputMode::Auto,
+    }
+}
+
+fn save_split_tool_declaration(decl: &FunctionDeclaration) -> Result<PathBuf> {
+    let tools_dir = Config::functions_tools_dir();
+    create_dir_all(&tools_dir)
+        .with_context(|| format!("Failed to create '{}'", tools_dir.display()))?;
+    let decl_path = Config::tool_declaration_file(&decl.name);
+    let stored = StoredFunctionDeclaration::from(decl);
+    let json_out = serde_json::to_string_pretty(&stored)?;
+    write_file_atomic(&decl_path, json_out.as_bytes(), false)?;
+
+    // Cleanly remove duplicate entry from legacy `functions.json` if present
+    let legacy_file = Config::functions_file();
+    if legacy_file.exists() {
+        if let Ok(content) = read_to_string(&legacy_file) {
+            if let Ok(mut legacy_list) =
+                serde_json::from_str::<Vec<StoredFunctionDeclaration>>(&content)
+            {
+                let before = legacy_list.len();
+                legacy_list.retain(|d| d.name != decl.name);
+                if legacy_list.len() != before {
+                    let out = serde_json::to_string_pretty(&legacy_list)?;
+                    let _ = write_file_atomic(&legacy_file, out.as_bytes(), false);
+                }
+            }
+        }
+    }
+    Ok(decl_path)
+}
+
+fn remove_tool_declarations(targets: &[String]) -> Result<()> {
+    let target_set: HashSet<&str> = targets.iter().map(|s| s.as_str()).collect();
+    for name in targets {
+        let p = Config::tool_declaration_file(name);
+        if p.is_file() {
+            let _ = remove_file(&p);
+        }
+    }
+    let legacy_file = Config::functions_file();
+    if legacy_file.exists() {
+        if let Ok(content) = read_to_string(&legacy_file) {
+            if let Ok(mut legacy_list) =
+                serde_json::from_str::<Vec<StoredFunctionDeclaration>>(&content)
+            {
+                let before = legacy_list.len();
+                legacy_list.retain(|d| !target_set.contains(d.name.as_str()));
+                if legacy_list.len() != before {
+                    let out = serde_json::to_string_pretty(&legacy_list)?;
+                    write_file_atomic(&legacy_file, out.as_bytes(), false)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn prompt_param_cli_flag(param_name: &str, json_type: &str) -> Result<Option<String>> {
-    let prompt_msg = format!(
-        "{} '{}' ({}):",
-        tr("CLI option/flag for parameter", "参数对应的命令行选项"),
-        param_name,
+fn update_json_description(decl: &FunctionDeclaration) -> Result<()> {
+    let new_desc = Text::new(tr(
+        "New tool description (Enter to keep current):",
+        "输入新的工具功能描述（直接回车保留当前）：",
+    ))
+    .with_default(&decl.description)
+    .prompt()?
+    .trim()
+    .to_string();
+    if !new_desc.is_empty() && new_desc != decl.description {
+        let mut updated = decl.clone();
+        updated.description = new_desc;
+        save_split_tool_declaration(&updated)?;
+    }
+    Ok(())
+}
+
+fn reedit_declarative_cli_tool(config: &GlobalConfig, decl: &FunctionDeclaration) -> Result<()> {
+    let cur_params = extract_params_from_declaration(decl);
+    let cur_meta = decl.tool_meta.clone().unwrap_or_default();
+
+    let new_desc = Text::new(tr(
+        "Tool description (Enter to keep current):",
+        "工具功能描述（直接回车保留当前）：",
+    ))
+    .with_default(&decl.description)
+    .with_validator(|s: &str| {
+        if s.trim().is_empty() {
+            Ok(Validation::Invalid(msg_required().into()))
+        } else {
+            Ok(Validation::Valid)
+        }
+    })
+    .prompt()?
+    .trim()
+    .to_string();
+
+    println!();
+    print_params_preview(&cur_params);
+
+    let opt_keep_params = tr("Keep current parameters unchanged", "保持当前参数不变");
+    let opt_bulk_params = tr(
+        "Re-enter parameters in `|` format (supports `:::` multi-line)",
+        "使用 `|` 格式重新输入参数（支持 `:::` 多行批量编辑）",
+    );
+    let opt_editor_params = tr(
+        "Edit parameters in external editor (`|` table format)",
+        "用外部编辑器以 `|` 表格修改当前参数",
+    );
+    let param_choice = localized_select(
+        tr("How to edit tool parameters?", "如何编辑工具参数？"),
+        vec![opt_keep_params, opt_bulk_params, opt_editor_params],
+    )
+    .prompt()?;
+
+    let new_params = if param_choice == opt_bulk_params {
+        prompt_params_bulk(Some(&cur_params))?
+    } else if param_choice == opt_editor_params {
+        prompt_params_in_editor(config, &cur_params)?
+    } else {
+        cur_params
+    };
+
+    let new_command = prompt_required_command(cur_meta.effective_command())?;
+    let new_interpreter = prompt_optional_interpreter(cur_meta.interpreter.as_deref())?;
+    let new_cwd = prompt_optional_cwd(cur_meta.cwd.as_deref())?;
+    let new_stdin = prompt_optional_stdin_param(&new_params, cur_meta.stdin_param.as_deref())?;
+
+    let updated = build_declarative_cli_declaration(
+        &decl.name,
+        &new_desc,
+        &new_params,
+        &new_command,
+        new_interpreter.as_deref(),
+        new_cwd.as_deref(),
+        new_stdin.as_deref(),
+        Some(&cur_meta),
+    );
+    let decl_path = save_split_tool_declaration(&updated)?;
+    config.write().reload_functions()?;
+
+    println!(
+        "✓ {} '{}' -> {}",
+        tr("Saved declarative CLI tool", "已保存声明式直调工具"),
+        decl.name,
+        decl_path.display()
+    );
+    Ok(())
+}
+
+fn format_param_default_value(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_param_bool(raw: &str, default_val: bool) -> Result<bool> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(default_val);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "t" | "1" | "y" | "yes" | "required" | "req" | "是" | "必填" => Ok(true),
+        "false" | "f" | "0" | "n" | "no" | "optional" | "opt" | "否" | "可选" => Ok(false),
+        other => bail!(
+            "{} '{}' ({})",
+            tr("Invalid boolean flag", "无效的布尔值"),
+            other,
+            tr(
+                "use true/false, 1/0, y/n",
+                "请填写 true/false、1/0、y/n 或 是/否"
+            )
+        ),
+    }
+}
+
+fn is_header_line(cols: &[&str]) -> bool {
+    if cols.len() < 2 {
+        return false;
+    }
+    let c0 = cols[0].trim().to_ascii_lowercase();
+    let c1 = cols[1].trim().to_ascii_lowercase();
+    (c0 == "name" || c0 == "参数名称" || c0 == "参数名")
+        && (c1 == "type" || c1 == "参数类型" || c1 == "类型")
+}
+
+/// Parse one or more pipe-delimited parameter definitions:
+/// `name|type|required|default|desc|cli`
+/// Note: supports `|` inside brackets like `str[a|b|c]` without breaking column splitting!
+fn split_pipe_respecting_brackets(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in line.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => {
+                parts.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&line[start..]);
+    parts
+}
+
+fn parse_tool_params_lines(raw: &str) -> Result<Vec<ParamMeta>> {
+    let mut params = Vec::new();
+    let mut seen_names = HashSet::new();
+
+    for (idx, raw_line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        let cols = split_pipe_respecting_brackets(line);
+        if is_header_line(&cols) {
+            continue;
+        }
+        if cols.len() > 6 {
+            bail!(
+                "{} {line_no}: {} ({} > 6)",
+                tr("Line", "第"),
+                tr(
+                    "too many '|' columns; expected at most 6: name|type|required|default|desc|cli",
+                    "行包含过多 '|' 分隔列，最多 6 列：参数名称|参数类型|是否必填|默认值|说明|命令行选项"
+                ),
+                cols.len()
+            );
+        }
+
+        let name = cols[0].trim();
+        if validate_tool_ident(name).is_err() {
+            bail!(
+                "{} {line_no}: {} '{name}'",
+                tr("Line", "第"),
+                tr(
+                    "invalid parameter name (use ASCII letters, digits, '_' or '-')",
+                    "行参数名称无效（仅支持英文字母、数字、下划线或短横线）："
+                )
+            );
+        }
+        if !seen_names.insert(name.to_string()) {
+            bail!(
+                "{} {line_no}: {} '{name}'",
+                tr("Line", "第"),
+                tr("duplicate parameter name", "行存在重复的参数名称：")
+            );
+        }
+
+        let raw_type = cols.get(1).copied().unwrap_or("");
+        let schema = parse_type_spec_to_schema(raw_type)
+            .with_context(|| format!("{} {line_no}", tr("Line", "第")))?;
+
+        let raw_req = cols.get(2).copied().unwrap_or("");
+        let required = parse_param_bool(raw_req, false)
+            .with_context(|| format!("{} {line_no}", tr("Line", "第")))?;
+
+        let raw_default = cols.get(3).copied().unwrap_or("").trim();
+        let default = if raw_default.is_empty() {
+            None
+        } else {
+            let unquoted = if ((raw_default.starts_with('"') && raw_default.ends_with('"'))
+                || (raw_default.starts_with('\'') && raw_default.ends_with('\'')))
+                && raw_default.len() >= 2
+            {
+                &raw_default[1..raw_default.len() - 1]
+            } else {
+                raw_default
+            };
+            Some(
+                parse_typed_default(unquoted, &schema)
+                    .with_context(|| format!("{} {line_no}", tr("Line", "第")))?,
+            )
+        };
+
+        let raw_desc = cols.get(4).copied().unwrap_or("").trim();
+        let description = if raw_desc.is_empty() {
+            name.to_string()
+        } else {
+            raw_desc.to_string()
+        };
+
+        let raw_cli = cols.get(5).copied().unwrap_or("").trim();
+        let cli_flag = if raw_cli.is_empty() {
+            None
+        } else {
+            Some(raw_cli.to_string())
+        };
+
+        params.push(ParamMeta {
+            name: name.to_string(),
+            schema,
+            description,
+            required,
+            default,
+            cli_flag,
+        });
+    }
+
+    Ok(params)
+}
+
+fn format_params_as_pipe_lines(params: &[ParamMeta]) -> String {
+    params
+        .iter()
+        .map(|p| {
+            let typ = format_schema_type_compact(&p.schema);
+            let req = if p.required { "true" } else { "" };
+            let def = p
+                .default
+                .as_ref()
+                .map(format_param_default_value)
+                .unwrap_or_default();
+            let desc = if p.description == p.name {
+                ""
+            } else {
+                p.description.as_str()
+            };
+            let cli = p.cli_flag.as_deref().unwrap_or("");
+            format!("{}|{typ}|{req}|{def}|{desc}|{cli}", p.name)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn print_params_preview(params: &[ParamMeta]) {
+    if params.is_empty() {
+        println!("  {}", dimmed_text(tr("(no parameters)", "（无输入参数）")));
+        return;
+    }
+    println!(
+        "{}",
+        dimmed_text(&format!(
+            "{} ({}):",
+            tr("Parsed parameters", "已识别参数"),
+            params.len()
+        ))
+    );
+    for (i, p) in params.iter().enumerate() {
+        let req = if p.required {
+            tr("required", "必填")
+        } else {
+            tr("optional", "可选")
+        };
+        let def_str = p
+            .default
+            .as_ref()
+            .map(|d| {
+                format!(
+                    ", {}={}",
+                    tr("default", "默认"),
+                    format_param_default_value(d)
+                )
+            })
+            .unwrap_or_default();
+        let cli_str = match &p.cli_flag {
+            Some(f) => format!(", cli={f}"),
+            None => format!(", {}", tr("positional", "位置参数")),
+        };
+        println!(
+            "  {}. {:<16} ({}, {req}{def_str}{cli_str})  {}",
+            i + 1,
+            p.name,
+            format_schema_type_compact(&p.schema),
+            p.description
+        );
+    }
+}
+
+fn print_param_input_guide() {
+    println!();
+    println!(
+        "{}",
         tr(
-            "e.g. -p, --days; Enter = none/positional",
-            "如 -p、--days；直接回车默认无选项/位置参数"
+            "Parameter definition format (separate fields with `|`; trailing empty fields can be omitted):",
+            "参数批量配置格式（字段用 `|` 分隔，尾部置空字段可直接省略）："
         )
     );
-    let help = if json_type == "boolean" {
-        tr(
-            "When true, appends this switch (e.g. --indices); leave empty to pass value positionally",
-            "布尔参数为 true 时自动追加该开关（如 --indices）；直接回车按位置参数传入",
-        )
-    } else {
-        tr(
-            "e.g. `-p` -> passes `-p <value>` (`--k=` -> `--k=<value>`); leave empty -> positional `<value>`",
-            "如填 `-p` 会生成 `-p <值>`（填 `--k=` 生成 `--k=<值>`）；直接回车则直接作为位置参数传 `<值>`",
-        )
-    };
-    let raw = Text::new(&prompt_msg)
-        .with_help_message(help)
-        .prompt()?
-        .trim()
-        .to_string();
-    if raw.is_empty() {
+    println!(
+        "  {}",
+        dimmed_text(tr(
+            "name|type|required|default|desc|cli",
+            "参数名称|参数类型|是否必填|默认值|说明|命令行选项  （英文：name|type|required|default|desc|cli）"
+        ))
+    );
+    println!(
+        "  {}",
+        dimmed_text(tr(
+            "• Types: str, int, num, bool, enum `str[a|b]`, array `list[str]` / `str[]`; cli supports `-p`, `--k=`, `!--no-flag` (negated bool)",
+            "• 类型支持：str/int/num/bool、枚举 `str[a|b]`、数组 `list[str]`/`str[]`；cli 支持 `-p`、`--k=`、反义布尔开关 `!--no-cache`"
+        ))
+    );
+    println!(
+        "  {}",
+        dimmed_text(tr(
+            "• Input mode: enter 1 line directly, OR type `:::` + Enter for multi-line paste (end with `:::` + Enter), OR Enter for none",
+            "• 录入方式：直接填 1 行即单参数；输入 `:::` 回车进入多行批量模式（再输入 `:::` 回车结束）；直接回车表示无参数"
+        ))
+    );
+    println!(
+        "  {}",
+        dimmed_text(tr(
+            "• Example:  city|str|true||City name|   /   days|int||3|Days|--days   /   unit|str[c|f]||c|Unit|-u",
+            "• 填写示例：city|str|true||城市名称|   /   days|int||3|预报天数|--days   /   unit|str[c|f]||c|单位|-u"
+        ))
+    );
+}
+
+fn read_multiline_until_fence(initial_after_fence: &str) -> Result<String> {
+    println!(
+        "{}",
+        dimmed_text(tr(
+            "Multi-line mode active: enter/paste one parameter per line, then type `:::` on a new line and press Enter to finish.",
+            "已进入多行编辑模式：每行一个参数（支持直接粘贴多行），最后新起一行输入 `:::` 回车结束。"
+        ))
+    );
+    let mut lines = Vec::new();
+    let trimmed_init = initial_after_fence.trim();
+    if !trimmed_init.is_empty() {
+        lines.push(trimmed_init.to_string());
+    }
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    loop {
+        print!("... ");
+        let _ = stdout.flush();
+        let mut buf = String::new();
+        let n = stdin.read_line(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = buf.trim();
+        if trimmed == ":::" {
+            break;
+        }
+        if let Some(before_end) = trimmed.strip_suffix(":::") {
+            let before_end = before_end.trim();
+            if !before_end.is_empty() {
+                lines.push(before_end.to_string());
+            }
+            break;
+        }
+        lines.push(buf.trim_end_matches(['\r', '\n']).to_string());
+    }
+    Ok(lines.join("\n"))
+}
+
+fn prompt_params_bulk(existing: Option<&[ParamMeta]>) -> Result<Vec<ParamMeta>> {
+    print_param_input_guide();
+    if let Some(prev) = existing {
+        if !prev.is_empty() {
+            println!(
+                "\n{}:\n{}",
+                dimmed_text(tr("Current parameters", "当前已配置参数")),
+                format_params_as_pipe_lines(prev)
+            );
+        }
+    }
+
+    loop {
+        let first_line = Text::new(tr(
+            "Parameters (`:::` for multi-line, single `|` line, or Enter for none):",
+            "输入参数（输入 `:::` 进入多行编辑，或单行 `|` 格式，直接回车表示无参数）：",
+        ))
+        .prompt()?;
+        let trimmed = first_line.trim();
+        if trimmed.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let raw_block = if let Some(after_start) = trimmed.strip_prefix(":::") {
+            if let Some(inline_body) = after_start.trim().strip_suffix(":::") {
+                inline_body.to_string()
+            } else {
+                read_multiline_until_fence(after_start)?
+            }
+        } else {
+            trimmed.to_string()
+        };
+
+        match parse_tool_params_lines(&raw_block) {
+            Ok(params) => {
+                print_params_preview(&params);
+                if localized_confirm(
+                    tr("Confirm these parameters?", "确认使用以上参数配置？"),
+                    true,
+                )
+                .prompt()?
+                {
+                    return Ok(params);
+                }
+            }
+            Err(err) => {
+                println!(
+                    "{}",
+                    warning_text(&format!(
+                        "⚠ {}: {err:#}",
+                        tr("Parameter parse error", "参数解析失败")
+                    ))
+                );
+                println!(
+                    "{}",
+                    dimmed_text(tr("Please re-enter.", "请修正后重新输入。"))
+                );
+            }
+        }
+    }
+}
+
+fn prompt_params_in_editor(
+    config: &GlobalConfig,
+    existing: &[ParamMeta],
+) -> Result<Vec<ParamMeta>> {
+    let editor = config.read().editor()?;
+    let tmp_guard = TempFileGuard::new(temp_file("-tool-params-", ".txt"));
+    let header = tr(
+        "# Format: name|type|required|default|desc|cli\n# Types: str, int, num, bool, str[a|b], list[str]\n# Lines starting with # are ignored.\n\n",
+        "# 格式：参数名称|参数类型|是否必填|默认值|说明|命令行选项  （name|type|required|default|desc|cli）\n# 类型：str/int/num/bool、枚举 str[a|b]、数组 list[str]\n# 以 # 开头的行会被忽略。\n\n",
+    );
+    let initial = format!("{header}{}\n", format_params_as_pipe_lines(existing));
+    std::fs::write(tmp_guard.path(), initial)?;
+
+    loop {
+        edit_file(&editor, tmp_guard.path())?;
+        let content = read_to_string(tmp_guard.path())?;
+        match parse_tool_params_lines(&content) {
+            Ok(params) => {
+                print_params_preview(&params);
+                return Ok(params);
+            }
+            Err(err) => {
+                println!(
+                    "{}",
+                    warning_text(&format!(
+                        "⚠ {}: {err:#}",
+                        tr("Parameter parse error", "参数解析失败")
+                    ))
+                );
+                if !localized_confirm(
+                    tr("Re-open editor to fix?", "是否重新打开编辑器修正？"),
+                    true,
+                )
+                .prompt()?
+                {
+                    bail!("{}", tr("Canceled.", "已取消。"));
+                }
+            }
+        }
+    }
+}
+
+fn prompt_required_command(current: Option<&str>) -> Result<String> {
+    let mut p = Text::new(tr(
+        "Target CLI command or script path (executed natively by Rust):",
+        "实际要直调的命令或脚本路径（由 Rust 原生拼参执行）：",
+    ))
+    .with_help_message(tr(
+        "e.g. D:\\tools\\weather.py, `rg --color never`, or `curl -fsSL` (.py auto-detects local .venv)",
+        "示例：D:\\tools\\weather.py 或 `rg --color never`（.py 自动识别同级 .venv 虚拟环境）",
+    ))
+    .with_validator(|s: &str| {
+        if s.trim().is_empty() {
+            Ok(Validation::Invalid(msg_required().into()))
+        } else {
+            Ok(Validation::Valid)
+        }
+    });
+    if let Some(cur) = current {
+        p = p.with_default(cur);
+    }
+    Ok(p.prompt()?.trim().to_string())
+}
+
+fn prompt_optional_interpreter(current: Option<&str>) -> Result<Option<String>> {
+    let mut p = Text::new(tr(
+        "Explicit interpreter path/command (optional, Enter for auto-detect / .venv, '-' to clear):",
+        "显式解释器路径/命令（可选，回车自动探测或使用 .venv，输入 '-' 清空）：",
+    ))
+    .with_help_message(tr(
+        "e.g. D:\\envs\\mytool\\.venv\\Scripts\\python.exe, `uv run python`, or `pwsh -NoProfile`",
+        "示例：D:\\envs\\mytool\\.venv\\Scripts\\python.exe、`uv run python` 或 `pwsh -NoProfile`",
+    ));
+    if let Some(cur) = current {
+        p = p.with_default(cur);
+    }
+    let raw = p.prompt()?.trim().to_string();
+    if raw.is_empty() || raw == "-" {
         Ok(None)
     } else {
         Ok(Some(raw))
     }
 }
 
-fn prompt_target_command() -> Result<Option<String>> {
-    let raw = Text::new(tr(
-        "Target tool/script path or command (Enter to leave placeholder):",
-        "实际要调用的工具/脚本路径或命令（直接回车保留占位符，稍后手填）：",
-    ))
-    .with_help_message(tr(
-        "e.g. D:\\tools\\weather.py, `python D:\\weather.py -f json`, or `curl -fsSL` (.py/.ps1/.sh/.js auto-detected)",
-        "示例：D:\\tools\\weather.py 或 `python D:\\weather.py -f json`（自动识别 .py/.ps1/.sh/.js 并拼接完整可用命令）",
-    ))
-    .prompt()?
-    .trim()
-    .to_string();
-    if raw.is_empty() {
+fn prompt_optional_cwd(current: Option<&str>) -> Result<Option<String>> {
+    let mut p = Text::new(tr(
+        "Working directory (optional, Enter to inherit current dir, '-' to clear):",
+        "运行工作目录（可选，回车沿用当前目录，输入 '-' 清空）：",
+    ));
+    if let Some(cur) = current {
+        p = p.with_default(cur);
+    }
+    let raw = p.prompt()?.trim().to_string();
+    if raw.is_empty() || raw == "-" {
         Ok(None)
     } else {
         Ok(Some(raw))
+    }
+}
+
+fn prompt_optional_stdin_param(
+    params: &[ParamMeta],
+    current: Option<&str>,
+) -> Result<Option<String>> {
+    if params.is_empty() {
+        return Ok(None);
+    }
+    let none_label = tr("(none — pass all parameters via CLI args)", "（无 — 全部参数通过命令行传入）");
+    let mut options = vec![none_label.to_string()];
+    let mut start_cursor = 0usize;
+    for (idx, p) in params.iter().enumerate() {
+        if current == Some(p.name.as_str()) {
+            start_cursor = idx + 1;
+        }
+        options.push(format!("{} — {}", p.name, p.description));
+    }
+    let picked = localized_select(
+        tr(
+            "Pipe one parameter to process stdin instead of CLI args? (optional)",
+            "是否将某个参数通过标准输入 (stdin) 喂给目标程序？（适合大段文本，可选）",
+        ),
+        options,
+    )
+    .with_starting_cursor(start_cursor)
+    .prompt()?;
+    if picked == none_label {
+        Ok(None)
+    } else {
+        Ok(picked.split_whitespace().next().map(String::from))
     }
 }
 
@@ -1105,6 +1924,7 @@ fn extract_params_from_declaration(decl: &FunctionDeclaration) -> Vec<ParamMeta>
         .iter()
         .map(|s| s.as_str())
         .collect();
+    let cli_map = decl.tool_meta.as_ref().map(|m| &m.cli_flags);
     let Some(props) = &decl.parameters.properties else {
         return vec![];
     };
@@ -1112,1077 +1932,196 @@ fn extract_params_from_declaration(decl: &FunctionDeclaration) -> Vec<ParamMeta>
         .iter()
         .map(|(name, schema)| ParamMeta {
             name: name.clone(),
-            json_type: schema.type_value.clone().unwrap_or_else(|| "string".into()),
+            schema: schema.clone(),
             description: schema.description.clone().unwrap_or_default(),
             required: required_set.contains(name.as_str()),
-            cli_flag: None,
+            default: schema.default.clone(),
+            cli_flag: cli_map.and_then(|m| m.get(name).cloned()),
         })
         .collect()
 }
 
-fn pick_skeleton_language() -> Result<SkeletonLang> {
+fn pick_script_language() -> Result<ScriptLang> {
     let has_py = which::which("python").is_ok()
         || which::which("python3").is_ok()
         || which::which("py").is_ok();
-    let has_pwsh = which::which("pwsh").is_ok();
-    let has_powershell = which::which("powershell").is_ok();
+    let has_pwsh = which::which("pwsh").is_ok() || which::which("powershell").is_ok();
+    let has_bash = which::which("bash").is_ok();
+    let has_node = which::which("node").is_ok();
 
-    let py_tag = if has_py {
-        tr("[detected]", "[已检测到]")
-    } else {
-        tr("[not detected]", "[未检测到]")
-    };
-
-    #[cfg(windows)]
-    let (options, langs) = {
-        let ps_tag = if has_pwsh {
-            tr("[detected pwsh]", "[已检测到 pwsh]")
-        } else if has_powershell {
-            tr("[detected powershell]", "[已检测到 powershell]")
-        } else {
-            tr("[not detected]", "[未检测到]")
-        };
-        let opt_py = format!(
-            "{} {py_tag}",
-            tr(
-                "Python (.py) — best for complex JSON & cross-platform",
-                "Python (.py) — 推荐，原生解析 JSON、跨平台且易扩展"
-            )
-        );
-        let opt_ps = format!(
-            "{} {ps_tag}",
-            tr(
-                "PowerShell (.ps1) — native JSON & Windows built-in",
-                "PowerShell (.ps1) — Windows 自带，原生 ConvertFrom-Json"
-            )
-        );
-        let opt_cmd = format!(
-            "{} {}",
-            tr(
-                "CMD batch (.cmd) — extracts LLM_ARGS fields into %var%",
-                "CMD 批处理 (.cmd) — 自动从 LLM_ARGS 提取字段到 %变量%"
-            ),
-            tr("[built-in]", "[系统自带]")
-        );
-        (
-            vec![opt_py, opt_ps, opt_cmd],
-            vec![
-                SkeletonLang::Python,
-                SkeletonLang::PowerShell,
-                SkeletonLang::Cmd,
-            ],
-        )
-    };
-
-    #[cfg(not(windows))]
-    let (options, langs) = {
-        let has_bash = which::which("bash").is_ok();
-        let sh_tag = if has_bash {
+    let tag = |ok: bool| {
+        if ok {
             tr("[detected]", "[已检测到]")
         } else {
             tr("[not detected]", "[未检测到]")
-        };
-        let opt_sh = format!(
-            "{} {sh_tag}",
-            tr(
-                "Bash (.sh) — lightweight Unix shell script",
-                "Bash (.sh) — 推荐，轻量级 Unix Shell 脚本"
-            )
-        );
-        let opt_py = format!(
-            "{} {py_tag}",
-            tr(
-                "Python (.py) — native JSON & complex logic",
-                "Python (.py) — 原生解析 JSON、适合复杂逻辑"
-            )
-        );
-        let mut opts = vec![opt_sh, opt_py];
-        let mut lgs = vec![SkeletonLang::Bash, SkeletonLang::Python];
-        if has_pwsh {
-            opts.push(format!(
-                "{} {}",
-                tr("PowerShell (.ps1)", "PowerShell (.ps1)"),
-                tr("[detected pwsh]", "[已检测到 pwsh]")
-            ));
-            lgs.push(SkeletonLang::PowerShell);
         }
-        (opts, lgs)
     };
+
+    #[cfg(windows)]
+    let (options, langs) = (
+        vec![
+            format!("Python (.py) {} — {}", tag(has_py), tr("recommended, cross-platform", "推荐，原生 JSON 且跨平台")),
+            format!("PowerShell (.ps1) {} — {}", tag(has_pwsh), tr("Windows built-in", "Windows 原生内置")),
+            format!("Node.js (.js) {} — {}", tag(has_node), tr("JavaScript runtime", "JavaScript 运行时")),
+            format!("Bash (.sh) {} — {}", tag(has_bash), tr("Unix / Git Bash", "Unix / Git Bash")),
+        ],
+        vec![
+            ScriptLang::Python,
+            ScriptLang::PowerShell,
+            ScriptLang::JavaScript,
+            ScriptLang::Bash,
+        ],
+    );
+
+    #[cfg(not(windows))]
+    let (options, langs) = (
+        vec![
+            format!("Python (.py) {} — {}", tag(has_py), tr("recommended, clean JSON parsing", "推荐，原生 JSON 且易维护")),
+            format!("Bash (.sh) {} — {}", tag(has_bash), tr("lightweight Unix shell", "轻量级 Unix Shell 脚本")),
+            format!("Node.js (.js) {} — {}", tag(has_node), tr("JavaScript runtime", "JavaScript 运行时")),
+            format!("PowerShell (.ps1) {} — {}", tag(has_pwsh), tr("cross-platform pwsh", "跨平台 PowerShell")),
+        ],
+        vec![
+            ScriptLang::Python,
+            ScriptLang::Bash,
+            ScriptLang::JavaScript,
+            ScriptLang::PowerShell,
+        ],
+    );
 
     let choice = localized_select(
         tr(
-            "Choose skeleton file type (single file in functions/bin/):",
-            "选择要生成的脚本骨架类型（在 functions/bin/ 下仅生成单个对应文件）：",
+            "Choose script language (created directly in functions/tools/):",
+            "选择脚本语言（直接创建单文件到 functions/tools/）：",
         ),
         options.clone(),
     )
     .prompt()?;
-
     let idx = options.iter().position(|o| o == &choice).unwrap_or(0);
     Ok(langs[idx])
 }
 
-fn find_editable_tool_script(bin_dir: &Path, tool_name: &str) -> PathBuf {
-    if let Some(bin) =
-        resolve_function_binary(tool_name, std::slice::from_ref(&bin_dir.to_path_buf()))
-    {
-        return bin;
-    }
-    for ext in [".py", ".ps1", ".cmd", ".sh", ".js"] {
-        let p = bin_dir.join(format!("{tool_name}{ext}"));
-        if p.exists() {
-            return p;
-        }
-    }
-    #[cfg(windows)]
-    {
-        bin_dir.join(format!("{tool_name}.py"))
-    }
-    #[cfg(not(windows))]
-    {
-        bin_dir.join(format!("{tool_name}.sh"))
-    }
-}
-
-/// Returns `(local_var_name, was_renamed)` to avoid overwriting critical OS/runtime env vars.
-fn safe_local_var(ident: &str, is_windows: bool) -> (String, bool) {
-    let collides = if is_windows {
-        matches!(
-            ident.to_ascii_uppercase().as_str(),
-            "PATH"
-                | "PATHEXT"
-                | "COMSPEC"
-                | "SYSTEMROOT"
-                | "WINDIR"
-                | "TEMP"
-                | "TMP"
-                | "LLM_ARGS"
-                | "LLM_OUTPUT"
-                | "PYTHONUTF8"
-                | "PYTHONIOENCODING"
-        )
-    } else {
-        matches!(ident, "PATH" | "IFS" | "LLM_ARGS" | "LLM_OUTPUT")
-    };
-    if collides {
-        (format!("arg_{ident}"), true)
-    } else {
-        (ident.to_string(), false)
-    }
-}
-
-/// Parse user-supplied target command or script path into argument tokens without
-/// mangling Windows backslashes. If the entire trimmed input points to an existing file,
-/// it is kept as a single path token even when containing spaces.
-fn parse_target_command(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return vec![];
-    }
-    let unquoted = trimmed.trim_matches('"').trim_matches('\'');
-    if !unquoted.is_empty() && Path::new(unquoted).is_file() {
-        return vec![unquoted.to_string()];
-    }
-
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    for ch in trimmed.chars() {
-        match quote {
-            Some(q) => {
-                if ch == q {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            None => match ch {
-                '"' | '\'' => quote = Some(ch),
-                c if c.is_whitespace() => {
-                    if !current.is_empty() {
-                        tokens.push(std::mem::take(&mut current));
-                    }
-                }
-                c => current.push(c),
-            },
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TargetToken {
-    PythonExe,
-    Literal(String),
-}
-
-fn resolve_target_tokens(target_cmd: &str, lang: SkeletonLang) -> Vec<TargetToken> {
-    let tokens = parse_target_command(target_cmd);
-    if tokens.is_empty() {
-        return vec![];
-    }
-    let first_lower = tokens[0].to_ascii_lowercase();
-    let mut out = Vec::with_capacity(tokens.len() + 4);
-    if first_lower.ends_with(".py") {
-        match lang {
-            SkeletonLang::Python => out.push(TargetToken::PythonExe),
-            SkeletonLang::PowerShell | SkeletonLang::Cmd => {
-                out.push(TargetToken::Literal("python".into()))
-            }
-            SkeletonLang::Bash => out.push(TargetToken::Literal("python3".into())),
-        }
-    } else if first_lower.ends_with(".ps1") {
-        let ps = if which::which("pwsh").is_ok() {
-            "pwsh"
-        } else {
-            "powershell"
-        };
-        out.push(TargetToken::Literal(ps.into()));
-        out.push(TargetToken::Literal("-NoProfile".into()));
-        out.push(TargetToken::Literal("-ExecutionPolicy".into()));
-        out.push(TargetToken::Literal("Bypass".into()));
-        out.push(TargetToken::Literal("-File".into()));
-    } else if first_lower.ends_with(".js")
-        || first_lower.ends_with(".mjs")
-        || first_lower.ends_with(".cjs")
-    {
-        out.push(TargetToken::Literal("node".into()));
-    } else if first_lower.ends_with(".sh") {
-        out.push(TargetToken::Literal("bash".into()));
-    }
-    for tok in tokens {
-        out.push(TargetToken::Literal(tok));
-    }
-    out
-}
-
-fn format_param_flag_note(p: &ParamMeta) -> String {
-    match &p.cli_flag {
-        Some(flag) if p.json_type == "boolean" => format!(", 开关 {flag}"),
-        Some(flag) => format!(", 选项 {flag}"),
-        None => ", 位置参数".to_string(),
-    }
-}
-
-fn py_str_lit(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\\\"")))
-}
-
-fn ps_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-fn sh_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-
-fn cmd_quote_token(s: &str) -> String {
-    if s.is_empty()
-        || s.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%')
-        })
-        || s.contains('\\')
-        || s.contains('/')
-    {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-/// Write a SINGLE self-contained script skeleton into `functions/bin/` in the user's chosen format.
-/// Any previous sibling file with a different extension for the same tool is removed so `functions/bin/`
-/// strictly keeps one file per tool.
-fn write_tool_skeleton(
-    bin_dir: &Path,
+/// Write a minimal ~20-line starter script carrying `@tool` metadata directly into `functions/tools/`.
+/// No `.json` declaration file is generated — `Functions::init` parses the script header live.
+fn write_starter_script(
+    tools_dir: &Path,
     tool_name: &str,
-    params: &[ParamMeta],
-    target_cmd: Option<&str>,
-    lang: SkeletonLang,
+    description: &str,
+    lang: ScriptLang,
 ) -> Result<PathBuf> {
-    // Clean up any stale sibling files so switching skeleton types leaves strictly one file.
-    for ext in [
-        "", ".cmd", ".bat", ".ps1", ".py", ".sh", ".js", ".mjs", ".cjs",
-    ] {
-        let p = bin_dir.join(format!("{tool_name}{ext}"));
-        if p.exists() && p.is_file() {
-            let _ = remove_file(&p);
-        }
-    }
-
-    match lang {
-        SkeletonLang::Python => {
-            let content = render_python_skeleton(tool_name, params, target_cmd);
-            let path = bin_dir.join(format!("{tool_name}.py"));
-            write_file_atomic(&path, content.as_bytes(), false)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
-            }
-            Ok(path)
-        }
-        SkeletonLang::PowerShell => {
-            let content = render_powershell_skeleton(tool_name, params, target_cmd);
-            let path = bin_dir.join(format!("{tool_name}.ps1"));
-            // On Windows, prepend UTF-8 BOM so Windows PowerShell 5.1 reads Chinese comments/strings cleanly.
-            #[cfg(windows)]
-            let file_bytes: Vec<u8> = {
-                let mut buf = Vec::with_capacity(3 + content.len());
-                buf.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-                buf.extend_from_slice(content.as_bytes());
-                buf
-            };
-            #[cfg(not(windows))]
-            let file_bytes: Vec<u8> = content.into_bytes();
-            write_file_atomic(&path, &file_bytes, false)?;
-            Ok(path)
-        }
-        SkeletonLang::Cmd => {
-            let content = render_windows_cmd_skeleton(tool_name, params, target_cmd);
-            let path = bin_dir.join(format!("{tool_name}.cmd"));
-            write_file_atomic(&path, content.as_bytes(), false)?;
-            Ok(path)
-        }
-        SkeletonLang::Bash => {
-            let content = render_unix_sh_skeleton(tool_name, params, target_cmd);
-            let path = bin_dir.join(format!("{tool_name}.sh"));
-            write_file_atomic(&path, content.as_bytes(), false)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
-            }
-            Ok(path)
-        }
-    }
-}
-
-fn render_python_skeleton(
-    tool_name: &str,
-    params: &[ParamMeta],
-    target_cmd: Option<&str>,
-) -> String {
-    let target_tokens = target_cmd
-        .map(|raw| resolve_target_tokens(raw, SkeletonLang::Python))
-        .unwrap_or_default();
-    let has_target = !target_tokens.is_empty();
-
-    let mut lines = vec![
-        "#!/usr/bin/env python3".to_string(),
-        "# -*- coding: utf-8 -*-".to_string(),
-        "import json".to_string(),
-        "import os".to_string(),
-        "import subprocess".to_string(),
-        "import sys".to_string(),
-        String::new(),
-        format!("# Tool: {tool_name}"),
-        "# 1. 自动从 LLM_ARGS / sys.argv[1] (JSON) 提取参数到对应变量（兼容原版 aichat 与 llm-functions）"
-            .to_string(),
-        "raw_args = os.environ.get(\"LLM_ARGS\") or (sys.argv[1] if len(sys.argv) > 1 else \"{}\")"
-            .to_string(),
-        "params = json.loads(raw_args)".to_string(),
-        String::new(),
-        "# 2. 已提取的参数变量（来自 functions.json）".to_string(),
-    ];
-
-    if params.is_empty() {
-        lines.push("# (该工具无输入参数)".to_string());
-    } else {
-        for p in params {
-            let ident = sanitize_param_ident(&p.name);
-            let req_tag = if p.required { "必填" } else { "可选" };
-            let flag_note = format_param_flag_note(p);
-            lines.push(format!(
-                "{ident} = params.get({})  # {} ({req_tag}{flag_note}): {}",
-                py_str_lit(&p.name),
-                p.json_type,
-                p.description
-            ));
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push(
-            "# 3. 自动按参数选项映射组装并执行命令（可按需微调参数顺序或补充固定参数）".to_string(),
-        );
-        let base_expr: Vec<String> = target_tokens
-            .iter()
-            .map(|t| match t {
-                TargetToken::PythonExe => "sys.executable".to_string(),
-                TargetToken::Literal(s) => py_str_lit(s),
-            })
-            .collect();
-        lines.push(format!("cmd = [{}]", base_expr.join(", ")));
-    } else {
-        lines.push(
-            "# 3. TODO: 填入你实际工具/脚本的路径（替换下方占位符并取消 subprocess.run 注释即可运行）"
-                .to_string(),
-        );
-        lines.push("TARGET_CMD = [sys.executable, \"/path/to/your_tool.py\"]".to_string());
-        lines.push("cmd = list(TARGET_CMD)".to_string());
-    }
-
-    for p in params {
-        let ident = sanitize_param_ident(&p.name);
-        match (&p.cli_flag, p.json_type.as_str()) {
-            (Some(flag), "boolean") => {
-                lines.push(format!("if {ident}:"));
-                lines.push(format!("    cmd.append({})", py_str_lit(flag)));
-            }
-            (Some(flag), _) if flag.ends_with('=') => {
-                lines.push(format!("if {ident} is not None and str({ident}) != \"\":"));
-                lines.push(format!(
-                    "    cmd.append({} + str({ident}))",
-                    py_str_lit(flag)
-                ));
-            }
-            (Some(flag), _) => {
-                lines.push(format!("if {ident} is not None and str({ident}) != \"\":"));
-                lines.push(format!("    cmd += [{}, str({ident})]", py_str_lit(flag)));
-            }
-            (None, _) => {
-                lines.push(format!("if {ident} is not None and str({ident}) != \"\":"));
-                lines.push(format!("    cmd.append(str({ident}))"));
-            }
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push(
-            "res = subprocess.run(cmd, capture_output=True, text=True, encoding=\"utf-8\", errors=\"replace\")"
-                .to_string(),
-        );
-        lines.push(
-            "result = res.stdout.strip() if res.returncode == 0 else (res.stderr.strip() or res.stdout.strip() or f\"Command exited with {res.returncode}\")"
-                .to_string(),
-        );
-    } else {
-        lines.push(
-            "# res = subprocess.run(cmd, capture_output=True, text=True, encoding=\"utf-8\", errors=\"replace\")"
-                .to_string(),
-        );
-        lines.push(
-            "# result = res.stdout.strip() if res.returncode == 0 else (res.stderr.strip() or res.stdout.strip() or f\"Command exited with {res.returncode}\")"
-                .to_string(),
-        );
-        lines.push(format!(
-            "result = f\"TODO: set TARGET_CMD in {{__file__}} ({tool_name}) -> cmd={{cmd}}\""
-        ));
-    }
-
-    lines.push(String::new());
-    lines.push("output_path = os.environ.get(\"LLM_OUTPUT\")".to_string());
-    lines.push("if output_path:".to_string());
-    lines.push("    with open(output_path, \"w\", encoding=\"utf-8\") as f:".to_string());
-    lines.push("        f.write(str(result))".to_string());
-    lines.push("else:".to_string());
-    lines.push("    print(result)".to_string());
-
-    format!("{}\n", lines.join("\n"))
-}
-
-fn render_powershell_skeleton(
-    tool_name: &str,
-    params: &[ParamMeta],
-    target_cmd: Option<&str>,
-) -> String {
-    let target_tokens = target_cmd
-        .map(|raw| resolve_target_tokens(raw, SkeletonLang::PowerShell))
-        .unwrap_or_default();
-    let has_target = !target_tokens.is_empty();
-
-    let mut lines = vec![
-        "$ErrorActionPreference = \"Stop\"".to_string(),
-        "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)"
-            .to_string(),
-        String::new(),
-        format!("# Tool: {tool_name}"),
-        "# 1. 自动从 LLM_ARGS / $args[0] (JSON) 提取参数到对应变量（兼容原版 aichat 与 llm-functions）"
-            .to_string(),
-        "$rawArgs = if ($env:LLM_ARGS) { $env:LLM_ARGS } elseif ($args.Count -gt 0) { $args[0] } else { \"{}\" }"
-            .to_string(),
-        "$params = $rawArgs | ConvertFrom-Json".to_string(),
-        String::new(),
-        "# 2. 已提取的参数变量（来自 functions.json）".to_string(),
-    ];
-
-    if params.is_empty() {
-        lines.push("# (该工具无输入参数)".to_string());
-    } else {
-        for p in params {
-            let ident = sanitize_param_ident(&p.name);
-            let req_tag = if p.required { "必填" } else { "可选" };
-            let flag_note = format_param_flag_note(p);
-            let prop_access = if p.name == ident {
-                format!("$params.{ident}")
-            } else {
-                format!("$params.'{}'", p.name.replace('\'', "''"))
-            };
-            lines.push(format!(
-                "${ident} = {prop_access}  # {} ({req_tag}{flag_note}): {}",
-                p.json_type, p.description
-            ));
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push(
-            "# 3. 自动按参数选项映射组装并执行命令（可按需微调参数顺序或补充固定参数）".to_string(),
-        );
-        let first = match &target_tokens[0] {
-            TargetToken::PythonExe => "python".to_string(),
-            TargetToken::Literal(s) => s.clone(),
-        };
-        let rest: Vec<String> = target_tokens[1..]
-            .iter()
-            .map(|t| match t {
-                TargetToken::PythonExe => ps_single_quote("python"),
-                TargetToken::Literal(s) => ps_single_quote(s),
-            })
-            .collect();
-        lines.push(format!("$exe = {}", ps_single_quote(&first)));
-        lines.push(format!("$cmdArgs = @({})", rest.join(", ")));
-    } else {
-        lines.push(
-            "# 3. TODO: 填入你实际工具/脚本的路径（替换下方 $exe / $cmdArgs 并取消执行行注释即可运行）"
-                .to_string(),
-        );
-        lines.push("$exe = 'python'".to_string());
-        lines.push("$cmdArgs = @('D:\\path\\to\\your_tool.py')".to_string());
-    }
-
-    for p in params {
-        let ident = sanitize_param_ident(&p.name);
-        match (&p.cli_flag, p.json_type.as_str()) {
-            (Some(flag), "boolean") => {
-                lines.push(format!(
-                    "if (${ident}) {{ $cmdArgs += {} }}",
-                    ps_single_quote(flag)
-                ));
-            }
-            (Some(flag), _) if flag.ends_with('=') => {
-                lines.push(format!(
-                    "if ($null -ne ${ident} -and \"${ident}\" -ne \"\") {{ $cmdArgs += ({} + \"${ident}\") }}",
-                    ps_single_quote(flag)
-                ));
-            }
-            (Some(flag), _) => {
-                lines.push(format!(
-                    "if ($null -ne ${ident} -and \"${ident}\" -ne \"\") {{ $cmdArgs += @({}, \"${ident}\") }}",
-                    ps_single_quote(flag)
-                ));
-            }
-            (None, _) => {
-                lines.push(format!(
-                    "if ($null -ne ${ident} -and \"${ident}\" -ne \"\") {{ $cmdArgs += \"${ident}\" }}"
-                ));
-            }
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push("$ErrorActionPreference = \"Continue\"".to_string());
-        lines.push("$result = (& $exe @cmdArgs 2>&1 | Out-String).Trim()".to_string());
-    } else {
-        lines.push("# $ErrorActionPreference = \"Continue\"".to_string());
-        lines.push("# $result = (& $exe @cmdArgs 2>&1 | Out-String).Trim()".to_string());
-        lines.push(format!(
-            "$result = \"TODO: set `$exe/`$cmdArgs in $PSCommandPath ({tool_name}) -> $exe $($cmdArgs -join ' ')\""
-        ));
-    }
-
-    lines.push(String::new());
-    lines.push("if ($env:LLM_OUTPUT) {".to_string());
-    lines.push(
-        "    [System.IO.File]::WriteAllText($env:LLM_OUTPUT, [string]$result, [System.Text.UTF8Encoding]::new($false))"
-            .to_string(),
-    );
-    lines.push("} else {".to_string());
-    lines.push("    Write-Output $result".to_string());
-    lines.push("}".to_string());
+    let content = render_starter_script(tool_name, description, lang);
+    let path = tools_dir.join(format!("{tool_name}.{}", lang.ext()));
 
     #[cfg(windows)]
-    let sep = "\r\n";
-    #[cfg(not(windows))]
-    let sep = "\n";
-    format!("{}{sep}", lines.join(sep))
+    if lang == ScriptLang::PowerShell {
+        let mut buf = Vec::with_capacity(3 + content.len());
+        buf.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        buf.extend_from_slice(content.as_bytes());
+        write_file_atomic(&path, &buf, false)?;
+        return Ok(path);
+    }
+
+    write_file_atomic(&path, content.as_bytes(), false)?;
+    #[cfg(unix)]
+    if matches!(lang, ScriptLang::Python | ScriptLang::Bash) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(path)
 }
 
-fn render_windows_cmd_skeleton(
-    tool_name: &str,
-    params: &[ParamMeta],
-    target_cmd: Option<&str>,
-) -> String {
-    let target_tokens = target_cmd
-        .map(|raw| resolve_target_tokens(raw, SkeletonLang::Cmd))
-        .unwrap_or_default();
-    let has_target = !target_tokens.is_empty();
+fn render_starter_script(tool_name: &str, description: &str, lang: ScriptLang) -> String {
+    let clean_desc = description.replace(['\r', '\n'], " ");
+    match lang {
+        ScriptLang::Python => format!(
+            r#"#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# @tool {clean_desc}
+# @param input: str! 输入内容（按需增删 @param，支持 int/num/bool、str[a|b]、list[str]、= 默认值）
+import json
+import os
+import sys
 
-    let mut lines = vec![
-        "@echo off".to_string(),
-        "setlocal EnableExtensions EnableDelayedExpansion".to_string(),
-        "chcp 65001 >nul 2>&1".to_string(),
-        String::new(),
-        format!("REM Tool: {tool_name}"),
-        "REM 1. 自动从 LLM_ARGS (JSON) 提取参数到对应变量（无需手动解析 JSON）".to_string(),
-    ];
+raw = os.environ.get("LLM_ARGS") or (sys.argv[1] if len(sys.argv) > 1 else "{{}}")
+params = json.loads(raw)
 
-    let mut mapped_vars: Vec<(&ParamMeta, String)> = Vec::new();
-    if params.is_empty() {
-        lines.push("REM (该工具无输入参数)".to_string());
-    } else {
-        let mut ps_pairs = Vec::new();
-        for p in params {
-            let ident = sanitize_param_ident(&p.name);
-            let (var, renamed) = safe_local_var(&ident, true);
-            let req_tag = if p.required { "必填" } else { "可选" };
-            let flag_note = format_param_flag_note(p);
-            let rename_note = if renamed {
-                format!(" [避免覆盖系统 %{ident}%，已重命名为 {var}]")
-            } else {
-                String::new()
-            };
-            lines.push(format!(
-                "REM   {} ({}, {req_tag}{flag_note}): {}{rename_note}",
-                p.name, p.json_type, p.description
-            ));
-            lines.push(format!("set \"{var}=\""));
-            let k_escaped = p.name.replace('\'', "''");
-            ps_pairs.push(format!("@{{k='{k_escaped}';v='{var}'}}"));
-            mapped_vars.push((p, var));
-        }
-        let pairs_expr = ps_pairs.join(",");
-        lines.push(format!(
-            "for /f \"usebackq tokens=1* delims==\" %%A in (`powershell -NoProfile -Command \"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $raw=if($env:LLM_ARGS){{$env:LLM_ARGS}}else{{'{{}}'}}; $j=$raw|ConvertFrom-Json; foreach($kv in @({pairs_expr})){{$p=$j.PSObject.Properties[$kv.k];if($p -and $null -ne $p.Value){{$kv.v+'='+([string]$p.Value -replace '[\\r\\n]+',' ')}}}}\"`) do set \"%%A=%%B\""
-        ));
+# 直接 print 输出结果即可自动回传给大模型（也支持写入 $LLM_OUTPUT）
+print(json.dumps({{"tool": "{tool_name}", "received": params}}, ensure_ascii=False))
+"#
+        ),
+        ScriptLang::PowerShell => format!(
+            r#"# @tool {clean_desc}
+# @param input: str! 输入内容（按需增删 @param，支持 int/num/bool、str[a|b]、list[str]、= 默认值）
+$ErrorActionPreference = "Stop"
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+$raw = if ($env:LLM_ARGS) {{ $env:LLM_ARGS }} elseif ($args.Count -gt 0) {{ $args[0] }} else {{ "{{}}" }}
+$params = $raw | ConvertFrom-Json
+
+# 直接 Write-Output 即可自动回传给大模型
+@{{ tool = "{tool_name}"; received = $params }} | ConvertTo-Json -Compress
+"#
+        ),
+        ScriptLang::Bash => format!(
+            r#"#!/usr/bin/env bash
+# @tool {clean_desc}
+# @param input: str! 输入内容（按需增删 @param，支持 int/num/bool、str[a|b]、list[str]、= 默认值）
+set -euo pipefail
+
+RAW_ARGS="${{LLM_ARGS:-${{1:-{{}}}}}}"
+# 直接输出到 stdout 即可自动回传给大模型
+printf '%s\n' "$RAW_ARGS"
+"#
+        ),
+        ScriptLang::JavaScript => format!(
+            r#"#!/usr/bin/env node
+// @tool {clean_desc}
+// @param input: str! 输入内容（按需增删 @param，支持 int/num/bool、str[a|b]、list[str]、= 默认值）
+const raw = process.env.LLM_ARGS || process.argv[2] || "{{}}";
+const params = JSON.parse(raw);
+
+// 直接 console.log 输出即可自动回传给大模型
+console.log(JSON.stringify({{ tool: "{tool_name}", received: params }}));
+"#
+        ),
     }
-
-    lines.push(String::new());
-    lines.push("REM 2. 自动按参数选项映射组装命令行参数".to_string());
-    lines.push("set \"CMD_ARGS=\"".to_string());
-    for (p, var) in &mapped_vars {
-        match (&p.cli_flag, p.json_type.as_str()) {
-            (Some(flag), "boolean") => {
-                lines.push(format!(
-                    "if /i \"!{var}!\"==\"true\" set \"CMD_ARGS=!CMD_ARGS! {flag}\""
-                ));
-            }
-            (Some(flag), _) if flag.ends_with('=') => {
-                lines.push(format!(
-                    "if not \"!{var}!\"==\"\" set \"CMD_ARGS=!CMD_ARGS! \"{flag}!{var}!\"\""
-                ));
-            }
-            (Some(flag), _) => {
-                lines.push(format!(
-                    "if not \"!{var}!\"==\"\" set \"CMD_ARGS=!CMD_ARGS! {flag} \"!{var}!\"\""
-                ));
-            }
-            (None, _) => {
-                lines.push(format!(
-                    "if not \"!{var}!\"==\"\" set \"CMD_ARGS=!CMD_ARGS! \"!{var}!\"\""
-                ));
-            }
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        let base_cmd = target_tokens
-            .iter()
-            .map(|t| match t {
-                TargetToken::PythonExe => "python".to_string(),
-                TargetToken::Literal(s) => cmd_quote_token(s),
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        lines.push("REM 3. 执行实际工具并将输出写入 \"%LLM_OUTPUT%\"".to_string());
-        lines.push(format!("{base_cmd} !CMD_ARGS! > \"%LLM_OUTPUT%\""));
-    } else {
-        lines.push(
-            "REM 3. TODO: 填入实际工具路径后取消下一行注释（并删除最后的 echo 占位行）".to_string(),
-        );
-        lines.push(
-            "REM python \"D:\\path\\to\\your_tool.py\" !CMD_ARGS! > \"%LLM_OUTPUT%\"".to_string(),
-        );
-        lines.push(format!(
-            "> \"%LLM_OUTPUT%\" echo TODO: edit \"%~f0\" ({tool_name}) args:!CMD_ARGS!"
-        ));
-    }
-
-    format!("{}\r\n", lines.join("\r\n"))
-}
-
-fn render_unix_sh_skeleton(
-    tool_name: &str,
-    params: &[ParamMeta],
-    target_cmd: Option<&str>,
-) -> String {
-    let target_tokens = target_cmd
-        .map(|raw| resolve_target_tokens(raw, SkeletonLang::Bash))
-        .unwrap_or_default();
-    let has_target = !target_tokens.is_empty();
-
-    let mut lines = vec![
-        "#!/usr/bin/env bash".to_string(),
-        "set -euo pipefail".to_string(),
-        String::new(),
-        format!("# Tool: {tool_name}"),
-        "# 1. 自动从 LLM_ARGS / $1 (JSON) 提取参数到对应变量（兼容原版 aichat 与 llm-functions）"
-            .to_string(),
-        "RAW_ARGS=\"${LLM_ARGS:-${1:-\\{\\}}}\"".to_string(),
-        "export RAW_ARGS".to_string(),
-        "extract_param() {".to_string(),
-        "  if command -v python3 >/dev/null 2>&1; then".to_string(),
-        "    python3 -c 'import json,os,sys; v=json.loads(os.environ[\"RAW_ARGS\"]).get(sys.argv[1]); print(\"\" if v is None else v)' \"$1\""
-            .to_string(),
-        "  elif command -v jq >/dev/null 2>&1; then".to_string(),
-        "    printf '%s' \"$RAW_ARGS\" | jq -r --arg k \"$1\" '.[$k] // empty'".to_string(),
-        "  else".to_string(),
-        "    echo \"Error: python3 or jq is required to parse JSON arguments\" >&2".to_string(),
-        "    exit 1".to_string(),
-        "  fi".to_string(),
-        "}".to_string(),
-        String::new(),
-        "# 2. 已提取的参数变量（来自 functions.json）".to_string(),
-    ];
-
-    let mut mapped_vars: Vec<(&ParamMeta, String)> = Vec::new();
-    if params.is_empty() {
-        lines.push("# (该工具无输入参数)".to_string());
-    } else {
-        for p in params {
-            let ident = sanitize_param_ident(&p.name);
-            let (var, renamed) = safe_local_var(&ident, false);
-            let req_tag = if p.required { "必填" } else { "可选" };
-            let flag_note = format_param_flag_note(p);
-            let rename_note = if renamed {
-                format!(" [避免覆盖系统 ${ident}，已重命名为 {var}]")
-            } else {
-                String::new()
-            };
-            lines.push(format!(
-                "#   {} ({}, {req_tag}{flag_note}): {}{rename_note}",
-                p.name, p.json_type, p.description
-            ));
-            lines.push(format!(
-                "{var}=\"$(extract_param {})\"",
-                sh_single_quote(&p.name)
-            ));
-            mapped_vars.push((p, var));
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push("# 3. 自动按参数选项映射组装并执行命令".to_string());
-        let base_expr: Vec<String> = target_tokens
-            .iter()
-            .map(|t| match t {
-                TargetToken::PythonExe => sh_single_quote("python3"),
-                TargetToken::Literal(s) => sh_single_quote(s),
-            })
-            .collect();
-        lines.push(format!("cmd=({})", base_expr.join(" ")));
-    } else {
-        lines.push(
-            "# 3. TODO: 填入你实际工具/脚本的路径（替换下方 cmd 数组并取消执行行注释即可运行）"
-                .to_string(),
-        );
-        lines.push("cmd=(python3 '/path/to/your_tool.py')".to_string());
-    }
-
-    for (p, var) in &mapped_vars {
-        match (&p.cli_flag, p.json_type.as_str()) {
-            (Some(flag), "boolean") => {
-                lines.push(format!(
-                    "if [ \"${{{var}}}\" = \"true\" ] || [ \"${{{var}}}\" = \"True\" ]; then cmd+=({}); fi",
-                    sh_single_quote(flag)
-                ));
-            }
-            (Some(flag), _) if flag.ends_with('=') => {
-                lines.push(format!(
-                    "if [ -n \"${{{var}}}\" ]; then cmd+=({}\"${{{var}}}\"); fi",
-                    sh_single_quote(flag)
-                ));
-            }
-            (Some(flag), _) => {
-                lines.push(format!(
-                    "if [ -n \"${{{var}}}\" ]; then cmd+=({} \"${{{var}}}\"); fi",
-                    sh_single_quote(flag)
-                ));
-            }
-            (None, _) => {
-                lines.push(format!(
-                    "if [ -n \"${{{var}}}\" ]; then cmd+=(\"${{{var}}}\"); fi"
-                ));
-            }
-        }
-    }
-
-    lines.push(String::new());
-    if has_target {
-        lines.push("\"${cmd[@]}\" > \"$LLM_OUTPUT\"".to_string());
-    } else {
-        lines.push("# \"${cmd[@]}\" > \"$LLM_OUTPUT\"".to_string());
-        lines.push(format!(
-            "printf 'TODO: edit %s ({tool_name}) -> %s\\n' \"$0\" \"${{cmd[*]}}\" > \"$LLM_OUTPUT\""
-        ));
-    }
-
-    format!("{}\n", lines.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::function::{run_llm_function_async, ToolInvocationKind};
+    use crate::tool_script::{parse_script_header, ScriptParseOutcome};
 
     #[test]
-    fn test_parse_target_command_handles_windows_paths_and_fixed_flags() {
-        assert_eq!(
-            parse_target_command(r#"python "D:\My Tools\weather.py" -f json"#),
-            vec!["python", r"D:\My Tools\weather.py", "-f", "json"]
-        );
-        let resolved = resolve_target_tokens(r#"D:\Code\weather.py -f json"#, SkeletonLang::Python);
-        assert_eq!(
-            resolved,
-            vec![
-                TargetToken::PythonExe,
-                TargetToken::Literal(r"D:\Code\weather.py".into()),
-                TargetToken::Literal("-f".into()),
-                TargetToken::Literal("json".into()),
-            ]
-        );
-        let resolved_cmd = resolve_target_tokens(r#"D:\Code\weather.py"#, SkeletonLang::Cmd);
-        assert_eq!(
-            resolved_cmd,
-            vec![
-                TargetToken::Literal("python".into()),
-                TargetToken::Literal(r"D:\Code\weather.py".into()),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_generated_tool_skeletons_extract_utf8_params_from_llm_args() {
-        let _lock = crate::function::TEST_FUNCTIONS_DIR_LOCK.lock().await;
-        let tmp_dir =
-            std::env::temp_dir().join(format!("aichat-lg-skel-test-{}", uuid::Uuid::new_v4()));
-        let bin_dir = tmp_dir.join("bin");
-        create_dir_all(&bin_dir).unwrap();
-
-        // Create a real local Python target script that echoes all received CLI arguments.
-        let target_py = tmp_dir.join("echo_target.py");
-        std::fs::write(
-            &target_py,
-            "import sys\nprint('GOT:' + '|'.join(sys.argv[1:]))\n",
-        )
-        .unwrap();
-        let target_cmd_str = target_py.to_string_lossy().to_string();
-
-        let params = vec![
-            ParamMeta {
-                name: "province".into(),
-                json_type: "string".into(),
-                description: "省份".into(),
-                required: false,
-                cli_flag: Some("-p".into()),
-            },
-            ParamMeta {
-                name: "city".into(),
-                json_type: "string".into(),
-                description: "城市名".into(),
-                required: true,
-                cli_flag: None,
-            },
-            ParamMeta {
-                name: "indices".into(),
-                json_type: "boolean".into(),
-                description: "生活指数".into(),
-                required: false,
-                cli_flag: Some("--indices".into()),
-            },
-            ParamMeta {
-                name: "path".into(),
-                json_type: "string".into(),
-                description: "可选路径".into(),
-                required: false,
-                cli_flag: Some("--out".into()),
-            },
-        ];
-
-        let env_key = get_env_name("functions_dir");
-        let prev = env::var(&env_key).ok();
-        env::set_var(&env_key, &tmp_dir);
-
-        let args_json =
-            json!({"province": "示例省", "city": "北京", "indices": true}).to_string();
-        let has_py = which::which("python").is_ok() || which::which("python3").is_ok();
-
-        // 1. Test Python (.py) with real target script bound -> auto-builds `-p 示例省 北京 --indices`
-        let py_path = write_tool_skeleton(
-            &bin_dir,
-            "demo_query",
-            &params,
-            Some(&target_cmd_str),
-            SkeletonLang::Python,
-        )
-        .unwrap();
-        assert_eq!(
-            py_path.file_name().unwrap().to_str().unwrap(),
-            "demo_query.py"
-        );
-        assert_eq!(read_dir(&bin_dir).unwrap().flatten().count(), 1);
-        let py_text = read_to_string(&py_path).unwrap();
-        assert!(py_text.contains("cmd += [\"-p\", str(province)]"));
-        assert!(py_text.contains("cmd.append(str(city))"));
-        assert!(py_text.contains("cmd.append(\"--indices\")"));
-
-        if has_py {
-            let res = run_llm_function_async(
-                ToolInvocationKind::Global {
-                    bin_name: "demo_query".into(),
-                },
-                args_json.clone(),
-                HashMap::new(),
-                30,
-                false,
-                false,
-                create_abort_signal(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(res.trim(), "GOT:-p|示例省|北京|--indices");
-        }
-
-        // 2. Switching to PowerShell (.ps1) removes demo_query.py and invokes real target script
-        #[cfg(windows)]
-        {
-            let ps_path = write_tool_skeleton(
-                &bin_dir,
-                "demo_query",
-                &params,
-                Some(&target_cmd_str),
-                SkeletonLang::PowerShell,
-            )
-            .unwrap();
-            assert_eq!(
-                ps_path.file_name().unwrap().to_str().unwrap(),
-                "demo_query.ps1"
-            );
-            assert_eq!(read_dir(&bin_dir).unwrap().flatten().count(), 1);
-            let raw_bytes = std::fs::read(&ps_path).unwrap();
-            assert!(
-                raw_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
-                "Windows .ps1 must include UTF-8 BOM"
-            );
-            if has_py {
-                let res = run_llm_function_async(
-                    ToolInvocationKind::Global {
-                        bin_name: "demo_query".into(),
-                    },
-                    args_json.clone(),
-                    HashMap::new(),
-                    30,
-                    false,
-                    false,
-                    create_abort_signal(),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(res.trim(), "GOT:-p|示例省|北京|--indices");
-            }
-
-            // 3. Switching to CMD (.cmd) removes demo_query.ps1 and invokes real target script
-            let cmd_path = write_tool_skeleton(
-                &bin_dir,
-                "demo_query",
-                &params,
-                Some(&target_cmd_str),
-                SkeletonLang::Cmd,
-            )
-            .unwrap();
-            assert_eq!(
-                cmd_path.file_name().unwrap().to_str().unwrap(),
-                "demo_query.cmd"
-            );
-            assert_eq!(read_dir(&bin_dir).unwrap().flatten().count(), 1);
-            let cmd_text = read_to_string(&cmd_path).unwrap();
-            assert!(cmd_text.contains("set \"province=\""));
-            assert!(cmd_text.contains("set \"arg_path=\""));
-            if has_py {
-                let res = run_llm_function_async(
-                    ToolInvocationKind::Global {
-                        bin_name: "demo_query".into(),
-                    },
-                    args_json,
-                    HashMap::new(),
-                    30,
-                    false,
-                    false,
-                    create_abort_signal(),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(res.trim(), "GOT:-p|示例省|北京|--indices");
+    fn test_starter_scripts_are_all_auto_discoverable() {
+        for lang in [
+            ScriptLang::Python,
+            ScriptLang::PowerShell,
+            ScriptLang::Bash,
+            ScriptLang::JavaScript,
+        ] {
+            let content = render_starter_script("demo_tool", "Demo tool description", lang);
+            let path = PathBuf::from(format!("functions/tools/demo_tool.{}", lang.ext()));
+            let outcome = parse_script_header(&content, &path, "demo_tool", lang.ext());
+            match outcome {
+                ScriptParseOutcome::Parsed(decl) => {
+                    assert_eq!(decl.name, "demo_tool");
+                    assert_eq!(decl.description, "Demo tool description");
+                    assert_eq!(decl.output_mode, ToolOutputMode::Auto);
+                    assert!(decl
+                        .parameters
+                        .properties
+                        .as_ref()
+                        .unwrap()
+                        .contains_key("input"));
+                }
+                other => panic!("starter script for {lang:?} failed to parse: {other:?}"),
             }
         }
-
-        // 2b. On non-Windows, switching to Bash (.sh) removes demo_query.py and invokes real target
-        #[cfg(not(windows))]
-        {
-            let sh_path = write_tool_skeleton(
-                &bin_dir,
-                "demo_query",
-                &params,
-                Some(&target_cmd_str),
-                SkeletonLang::Bash,
-            )
-            .unwrap();
-            assert_eq!(
-                sh_path.file_name().unwrap().to_str().unwrap(),
-                "demo_query.sh"
-            );
-            assert_eq!(read_dir(&bin_dir).unwrap().flatten().count(), 1);
-            if has_py {
-                let res = run_llm_function_async(
-                    ToolInvocationKind::Global {
-                        bin_name: "demo_query".into(),
-                    },
-                    args_json,
-                    HashMap::new(),
-                    30,
-                    false,
-                    false,
-                    create_abort_signal(),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(res.trim(), "GOT:-p|示例省|北京|--indices");
-            }
-        }
-
-        match prev {
-            Some(v) => env::set_var(&env_key, v),
-            None => env::remove_var(&env_key),
-        }
-        let _ = remove_dir_all(&tmp_dir);
     }
 
     #[test]
-    fn test_extract_params_from_declaration_preserves_order_and_required() {
+    fn test_extract_params_from_declaration_preserves_order_required_default_and_cli() {
         let decl: FunctionDeclaration = serde_json::from_value(json!({
             "name": "query_order",
             "description": "Query order details",
@@ -2190,17 +2129,94 @@ mod tests {
                 "type": "object",
                 "properties": {
                     "order_id": { "type": "string", "description": "Order ID" },
+                    "limit": { "type": "integer", "description": "Max rows", "default": 20 },
                     "verbose": { "type": "boolean", "description": "Include logs" }
                 },
                 "required": ["order_id"]
+            },
+            "x_tool": {
+                "command": "D:\\tools\\order.py",
+                "cli_flags": { "limit": "--limit", "verbose": "-v" }
             }
         }))
         .unwrap();
         let params = extract_params_from_declaration(&decl);
-        assert_eq!(params.len(), 2);
+        assert_eq!(params.len(), 3);
         assert_eq!(params[0].name, "order_id");
         assert!(params[0].required);
-        assert_eq!(params[1].name, "verbose");
+        assert_eq!(params[0].cli_flag, None);
+        assert_eq!(params[1].name, "limit");
         assert!(!params[1].required);
+        assert_eq!(params[1].default, Some(json!(20)));
+        assert_eq!(params[1].cli_flag.as_deref(), Some("--limit"));
+        assert_eq!(params[2].name, "verbose");
+        assert_eq!(params[2].cli_flag.as_deref(), Some("-v"));
+    }
+
+    #[test]
+    fn test_parse_tool_params_lines_supports_enum_array_defaults_and_roundtrip() {
+        let raw = r#"
+# header and comments should be ignored
+参数名称|参数类型|是否必填|默认值|说明|命令行选项
+city|str|true||城市名称|
+days|int||3|预报天数|--days
+ratio|num||0.75|置信度|--ratio=
+indices|bool|否|true|输出生活指数|--indices
+unit|str[celsius|fahrenheit]||celsius|温度单位|-u
+tags|list[str]|||过滤标签|-t
+tag
+"#;
+        let params = parse_tool_params_lines(raw).unwrap();
+        assert_eq!(params.len(), 7);
+
+        assert_eq!(params[0].name, "city");
+        assert_eq!(params[0].schema.type_value.as_deref(), Some("string"));
+        assert!(params[0].required);
+
+        assert_eq!(params[1].name, "days");
+        assert_eq!(params[1].schema.type_value.as_deref(), Some("integer"));
+        assert_eq!(params[1].default, Some(json!(3)));
+        assert_eq!(params[1].cli_flag.as_deref(), Some("--days"));
+
+        assert_eq!(params[4].name, "unit");
+        assert_eq!(
+            params[4].schema.enum_value.as_ref().unwrap(),
+            &vec!["celsius".to_string(), "fahrenheit".to_string()]
+        );
+        assert_eq!(params[4].default, Some(json!("celsius")));
+        assert_eq!(params[4].cli_flag.as_deref(), Some("-u"));
+
+        assert_eq!(params[5].name, "tags");
+        assert_eq!(params[5].schema.type_value.as_deref(), Some("array"));
+        assert_eq!(
+            params[5].schema.items.as_ref().unwrap().type_value.as_deref(),
+            Some("string")
+        );
+        assert_eq!(params[5].cli_flag.as_deref(), Some("-t"));
+
+        assert_eq!(params[6].name, "tag");
+        assert_eq!(params[6].description, "tag");
+
+        // Roundtrip formatting -> parsing
+        let formatted = format_params_as_pipe_lines(&params);
+        let reparsed = parse_tool_params_lines(&formatted).unwrap();
+        assert_eq!(reparsed.len(), params.len());
+        for (a, b) in reparsed.iter().zip(params.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.required, b.required);
+            assert_eq!(a.default, b.default);
+            assert_eq!(a.cli_flag, b.cli_flag);
+            assert_eq!(
+                format_schema_type_compact(&a.schema),
+                format_schema_type_compact(&b.schema)
+            );
+        }
+
+        // Error cases
+        assert!(parse_tool_params_lines("bad name|str").is_err());
+        assert!(parse_tool_params_lines("days|int||not_an_int").is_err());
+        assert!(parse_tool_params_lines("x|unknown_type").is_err());
+        assert!(parse_tool_params_lines("a|str\na|int").is_err());
+        assert!(parse_tool_params_lines("u|str[a|b]||invalid").is_err());
     }
 }

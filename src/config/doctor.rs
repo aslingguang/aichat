@@ -2,7 +2,7 @@ use super::*;
 use crate::client::{
     client_config_info, fetch_models_for_client, list_client_names, Model, ModelType,
 };
-use crate::function::resolve_function_binary;
+use crate::function::is_declaration_runnable;
 use crate::i18n::{current_lang, tr, Lang};
 use std::time::Duration;
 
@@ -544,43 +544,49 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
             "6. 工具调用与智能体健康检查："
         )
     );
-    let functions_file = Config::functions_file();
-    let functions = Functions::init(&functions_file).unwrap_or_default();
+    let functions = Functions::init_dir(&Config::functions_dir()).unwrap_or_default();
     let decls = functions.declarations();
-    let bin_dirs = vec![Config::functions_bin_dir()];
+    let warnings = functions.warnings();
+    let search_dirs = vec![Config::functions_tools_dir(), Config::functions_bin_dir()];
+    for w in warnings {
+        stats.error(&format!(
+            "{}: {w}",
+            tr("Tool declaration / script header parse error", "工具声明或脚本头部注解解析失败")
+        ));
+    }
     if decls.is_empty() {
         println!(
             "    {}",
             tr(
-                "(No global functions declared in functions/functions.json)",
-                "（functions/functions.json 中未声明全局工具）"
+                "(No global tools found in functions/tools/ or legacy functions/functions.json)",
+                "（functions/tools/ 与旧版 functions/functions.json 中均未发现全局工具）"
             )
         );
     } else {
-        let mut missing_bins = vec![];
+        let mut missing_targets = vec![];
         for decl in decls {
-            if resolve_function_binary(&decl.name, &bin_dirs).is_none() {
-                missing_bins.push(decl.name.clone());
+            if !is_declaration_runnable(decl, &search_dirs) {
+                missing_targets.push(format!("{} {}", decl.name, decl.source.badge()));
             }
         }
-        if missing_bins.is_empty() {
+        if missing_targets.is_empty() {
             stats.pass(&format!(
                 "{} {} {}",
                 tr("All", "全部"),
                 decls.len(),
                 tr(
-                    "declared function(s) have matching executables in functions/bin",
-                    "个声明的工具在 functions/bin 中均有对应可执行文件"
+                    "tool(s) have runnable targets (functions/tools/ + legacy bin)",
+                    "个工具的执行目标均已就绪（functions/tools/ 及旧版兼容层）"
                 )
             ));
         } else {
             stats.warn(&format!(
                 "{}: {}",
                 tr(
-                    "Declared function(s) missing executable in functions/bin",
-                    "以下已声明工具在 functions/bin 中缺少可执行文件"
+                    "Tool(s) missing runnable target command/executable",
+                    "以下工具缺少可执行目标命令或脚本"
                 ),
-                missing_bins.join(", ")
+                missing_targets.join(", ")
             ));
         }
 

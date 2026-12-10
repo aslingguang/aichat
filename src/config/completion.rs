@@ -60,6 +60,7 @@ fn is_standalone_flag(tok: &str) -> bool {
             | "--list-roles"
             | "--list-agents"
             | "--list-tools"
+            | "--dump-tools"
             | "--init-rag"
             | "--rebuild-rag"
             | "--list-rags"
@@ -102,6 +103,7 @@ fn flag_max_args(flag: &str) -> Option<usize> {
         | "-a"
         | "--agent"
         | "--add-agent"
+        | "--update-agent"
         | "--update-agent-config"
         | "--delete-agent"
         | "--delete-agent-data"
@@ -109,10 +111,12 @@ fn flag_max_args(flag: &str) -> Option<usize> {
         | "--tools"
         | "--add-tool"
         | "--update-tool"
+        | "--inspect-tool"
         | "--test-tool"
         | "--delete-tool"
         | "--rag"
         | "--add-rag"
+        | "--update-rag"
         | "--delete-rag"
         | "--macro"
         | "--add-macro"
@@ -256,7 +260,7 @@ pub fn resolve_cli_completion(
                 CompletionOutcome::List { items }
             }
         }
-        "-a" | "--agent" | "--update-agent-config" | "--delete-agent" => {
+        "-a" | "--agent" | "--update-agent" | "--update-agent-config" | "--delete-agent" => {
             let agents = list_agents();
             if agents.is_empty() {
                 CompletionOutcome::Empty
@@ -298,7 +302,7 @@ pub fn resolve_cli_completion(
                     i += 1;
                 }
                 if let Some(name) = agent_name {
-                    let vars = complete_agent_variables(name);
+                    let vars = complete_agent_variable_names(name);
                     if !vars.is_empty() {
                         return CompletionOutcome::List {
                             items: vars
@@ -312,39 +316,62 @@ pub fn resolve_cli_completion(
             CompletionOutcome::Empty
         }
         "--use-tools" | "--tools" => {
-            let mut items = vec![
-                (
-                    "all".into(),
-                    tr("Enable all declared tools", "启用全部已声明工具").into(),
-                ),
-                ("null".into(), tr("Disable tools", "关闭工具调用").into()),
-            ];
-            for (alias, targets) in &config.mapping_tools {
-                items.push((
-                    alias.clone(),
-                    format!("[{}] {targets}", tr("alias", "别名")),
-                ));
-            }
-            for d in config.functions.declarations() {
-                let desc = d
-                    .description
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                items.push((d.name.clone(), desc));
-            }
-            if force_picker || (allow_picker && items.len() > 8) {
-                CompletionOutcome::Picker {
-                    kind: "tool".into(),
+            if let Some((prefix_part, _)) = cur_word.rsplit_once(',') {
+                let used: HashSet<&str> = prefix_part
+                    .split(',')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let prefix = format!("{prefix_part},");
+                let mut items = Vec::new();
+                for (alias, targets) in &config.mapping_tools {
+                    if !used.contains(alias.as_str()) {
+                        items.push((
+                            format!("{prefix}{alias}"),
+                            format!("[{}] {targets}", tr("alias", "别名")),
+                        ));
+                    }
+                }
+                for d in config.functions.declarations() {
+                    if !used.contains(d.name.as_str()) {
+                        let desc = compact_completion_desc(&d.description, 80);
+                        items.push((format!("{prefix}{}", d.name), desc));
+                    }
+                }
+                if items.is_empty() {
+                    CompletionOutcome::Empty
+                } else {
+                    CompletionOutcome::List { items }
                 }
             } else {
-                CompletionOutcome::List { items }
+                let mut items = vec![
+                    (
+                        "all".into(),
+                        tr("Enable all declared tools", "启用全部已声明工具").into(),
+                    ),
+                    ("null".into(), tr("Disable tools", "关闭工具调用").into()),
+                ];
+                for (alias, targets) in &config.mapping_tools {
+                    items.push((
+                        alias.clone(),
+                        format!("[{}] {targets}", tr("alias", "别名")),
+                    ));
+                }
+                for d in config.functions.declarations() {
+                    let desc = compact_completion_desc(&d.description, 80);
+                    items.push((d.name.clone(), desc));
+                }
+                if force_picker || (allow_picker && items.len() > 8) {
+                    CompletionOutcome::Picker {
+                        kind: "use-tools".into(),
+                    }
+                } else {
+                    CompletionOutcome::List { items }
+                }
             }
         }
         "--add-tool" => CompletionOutcome::Empty,
-        "--update-tool" | "--test-tool" | "--delete-tool" => {
+        "--update-tool" | "--inspect-tool" | "--test-tool" | "--delete-tool" => {
             let decls = config.functions.declarations();
             if decls.is_empty() {
                 CompletionOutcome::Empty
@@ -355,17 +382,7 @@ pub fn resolve_cli_completion(
             } else {
                 let items = decls
                     .iter()
-                    .map(|d| {
-                        (
-                            d.name.clone(),
-                            d.description
-                                .lines()
-                                .next()
-                                .unwrap_or("")
-                                .trim()
-                                .to_string(),
-                        )
-                    })
+                    .map(|d| (d.name.clone(), compact_completion_desc(&d.description, 80)))
                     .collect();
                 CompletionOutcome::List { items }
             }
@@ -396,7 +413,7 @@ pub fn resolve_cli_completion(
                 CompletionOutcome::List { items }
             }
         }
-        "--rag" | "--delete-rag" => {
+        "--rag" | "--update-rag" | "--delete-rag" => {
             let rags = Config::list_rags();
             if rags.is_empty() {
                 CompletionOutcome::Empty
@@ -510,8 +527,8 @@ pub fn resolve_cli_completion(
                         (
                             "tools".into(),
                             tr(
-                                "Function calling & tools config guide (functions.json + functions/bin/)",
-                                "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                                "Function calling & tools guide (functions/tools/ zero-build workspace)",
+                                "工具/函数调用配置指南（functions/tools/ 零构建双轨工作区）",
                             )
                             .into(),
                         ),
@@ -1044,8 +1061,8 @@ pub fn build_extra_picker_items(
                 (
                     "tools",
                     tr(
-                        "Function calling & tools config guide (functions.json + functions/bin/)",
-                        "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                        "Function calling & tools guide (functions/tools/ zero-build workspace)",
+                        "工具/函数调用配置指南（functions/tools/ 零构建双轨工作区）",
                     ),
                 ),
                 (
@@ -1074,6 +1091,18 @@ pub fn build_extra_picker_items(
             ))
         }
         _ => None,
+    }
+}
+
+fn compact_completion_desc(raw: &str, max_chars: usize) -> String {
+    let first = raw.lines().next().unwrap_or("").trim();
+    let count = first.chars().count();
+    if count <= max_chars {
+        first.to_string()
+    } else {
+        let mut s: String = first.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
     }
 }
 
@@ -1168,5 +1197,79 @@ mod tests {
         assert_eq!(out, CompletionOutcome::None);
         let out = resolve_cli_completion(&cfg, &words(&["--config", "set", "theme"]), "", false);
         assert_eq!(out, CompletionOutcome::None);
+    }
+
+    #[test]
+    fn test_use_tools_comma_completion_and_picker_kind() {
+        let mut cfg = Config::default();
+        cfg.mapping_tools
+            .insert("web".into(), "search,fetch".into());
+        cfg.mapping_tools.insert("fs".into(), "read_file".into());
+
+        // Comma continuation filters out already selected alias and omits all/null
+        let out = resolve_cli_completion(&cfg, &words(&["--use-tools"]), "web,", false);
+        match out {
+            CompletionOutcome::List { items } => {
+                let vals: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+                assert_eq!(vals, vec!["web,fs"]);
+            }
+            other => panic!("Expected List for comma-appended --use-tools, got {other:?}"),
+        }
+
+        // Force picker on --use-tools uses `use-tools` picker (includes all/null/aliases)
+        cfg.completion_picker = "always".into();
+        let out = resolve_cli_completion(&cfg, &words(&["--use-tools"]), "", false);
+        assert_eq!(
+            out,
+            CompletionOutcome::Picker {
+                kind: "use-tools".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_tool_management_flags_completion_lists_loaded_tools() {
+        let mut cfg = Config::default();
+        cfg.functions.merge(crate::function::ToolLoadBatch {
+            declarations: vec![crate::function::FunctionDeclaration {
+                name: "get_weather".into(),
+                description: "Query weather forecast".into(),
+                parameters: crate::function::JsonSchema::default(),
+                agent: false,
+                tool_meta: None,
+                source: crate::function::ToolSource::LegacyJson,
+                output_mode: crate::function::ToolOutputMode::Auto,
+            }],
+            warnings: vec![],
+        });
+
+        // --use-tools includes all, null, and loaded tools
+        let out = resolve_cli_completion(&cfg, &words(&["--use-tools"]), "", false);
+        match out {
+            CompletionOutcome::List { items } => {
+                let vals: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+                assert!(vals.contains(&"all"));
+                assert!(vals.contains(&"null"));
+                assert!(vals.contains(&"get_weather"));
+            }
+            other => panic!("Expected List for --use-tools, got {other:?}"),
+        }
+
+        // --update-tool / --delete-tool / --inspect-tool / --test-tool all return loaded tools
+        for flag in [
+            "--update-tool",
+            "--delete-tool",
+            "--inspect-tool",
+            "--test-tool",
+        ] {
+            let out = resolve_cli_completion(&cfg, &words(&[flag]), "", false);
+            match out {
+                CompletionOutcome::List { items } => {
+                    let vals: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+                    assert_eq!(vals, vec!["get_weather"], "failed for {flag}");
+                }
+                other => panic!("Expected List for {flag}, got {other:?}"),
+            }
+        }
     }
 }

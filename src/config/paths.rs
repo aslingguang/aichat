@@ -121,6 +121,15 @@ impl Config {
         Self::functions_dir().join(FUNCTIONS_FILE_NAME)
     }
 
+    pub fn functions_tools_dir() -> PathBuf {
+        Self::functions_dir().join(FUNCTIONS_TOOLS_DIR_NAME)
+    }
+
+    pub fn tool_declaration_file(name: &str) -> PathBuf {
+        safe_join_named_file(&Self::functions_tools_dir(), name, ".json", false)
+            .unwrap_or_else(|_| Self::functions_tools_dir().join(format!("{name}.json")))
+    }
+
     pub fn functions_bin_dir() -> PathBuf {
         Self::functions_dir().join(FUNCTIONS_BIN_DIR_NAME)
     }

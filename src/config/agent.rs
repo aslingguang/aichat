@@ -48,7 +48,6 @@ impl Agent {
                 )
             );
         }
-        let functions_file_path = functions_dir.join("functions.json");
         let rag_path = Config::agent_rag_file(name, DEFAULT_AGENT_NAME);
         let config_path = Config::agent_config_file(name);
         let mut agent_config = if config_path.exists() {
@@ -57,11 +56,8 @@ impl Agent {
             AgentConfig::new(&config.read())
         };
         let mut definition = AgentDefinition::load(&definition_file_path)?;
-        let functions = if functions_file_path.exists() {
-            Functions::init(&functions_file_path)?
-        } else {
-            Functions::default()
-        };
+        let functions = Functions::init_dir(&functions_dir)?;
+        functions.report_warnings_to_stderr();
         definition.replace_tools_placeholder(&functions);
 
         agent_config.load_envs(&definition.name);
@@ -306,6 +302,43 @@ impl Agent {
 
     pub fn defined_variables(&self) -> &[AgentVariable] {
         &self.definition.variables
+    }
+
+    pub fn reload_config(&mut self, config: &Config) -> Result<()> {
+        let config_path = Config::agent_config_file(&self.name);
+        let mut agent_config = if config_path.exists() {
+            AgentConfig::load(&config_path)?
+        } else {
+            AgentConfig::new(config)
+        };
+        agent_config.load_envs(&self.definition.name);
+        let model = match agent_config.model_id.as_ref() {
+            Some(model_id) => Model::retrieve_model(config, model_id, ModelType::Chat)?,
+            None => {
+                if agent_config.temperature.is_none() {
+                    agent_config.temperature = config.temperature;
+                }
+                if agent_config.top_p.is_none() {
+                    agent_config.top_p = config.top_p;
+                }
+                config.current_model().clone()
+            }
+        };
+        self.config = agent_config;
+        self.model = model;
+        Ok(())
+    }
+
+    pub fn reload_definition(&mut self) -> Result<()> {
+        let functions_dir = Config::agent_functions_dir(&self.name);
+        let definition_file_path = functions_dir.join("index.yaml");
+        let mut definition = AgentDefinition::load(&definition_file_path)?;
+        let functions = Functions::init_dir(&functions_dir)?;
+        functions.report_warnings_to_stderr();
+        definition.replace_tools_placeholder(&functions);
+        self.definition = definition;
+        self.functions = functions;
+        Ok(())
     }
 
     pub fn exit_session(&mut self) {
@@ -587,6 +620,17 @@ pub fn list_agents() -> Vec<String> {
 }
 
 pub fn complete_agent_variables(agent_name: &str) -> Vec<(String, Option<String>)> {
+    complete_agent_variable_entries(agent_name, true)
+}
+
+pub fn complete_agent_variable_names(agent_name: &str) -> Vec<(String, Option<String>)> {
+    complete_agent_variable_entries(agent_name, false)
+}
+
+fn complete_agent_variable_entries(
+    agent_name: &str,
+    with_equals: bool,
+) -> Vec<(String, Option<String>)> {
     let index_path = Config::agent_functions_dir(agent_name).join("index.yaml");
     if !index_path.exists() {
         return vec![];
@@ -602,7 +646,12 @@ pub fn complete_agent_variables(agent_name: &str) -> Vec<(String, Option<String>
                 Some(default) => format!("{} [default: {default}]", v.description),
                 None => v.description.clone(),
             };
-            (format!("{}=", v.name), Some(description))
+            let key = if with_equals {
+                format!("{}=", v.name)
+            } else {
+                v.name.clone()
+            };
+            (key, Some(description))
         })
         .collect()
 }

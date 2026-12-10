@@ -1332,28 +1332,83 @@ fn set_chunk_overlap(default_value: usize) -> Result<usize> {
         .map_err(|_| anyhow!("{}", tr("Invalid chunk_overlap", "无效的分块重叠大小")))
 }
 
+fn parse_document_paths_input(raw: &str) -> Vec<String> {
+    raw.split([';', '\n', '\r'])
+        .filter_map(|v| {
+            let cleaned = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if cleaned.is_empty() || cleaned.starts_with('#') {
+                None
+            } else {
+                Some(cleaned.to_string())
+            }
+        })
+        .collect()
+}
+
 fn add_documents() -> Result<Vec<String>> {
+    use std::io::{self, Write};
     let text = Text::new(tr(
-        "Add documents (separated by ';'):",
-        "添加文档路径（多个路径用分号 `;` 分隔）：",
+        "Add documents (separated by ';', or type `:::` for multi-line paste):",
+        "添加文档路径（多个用 `;` 分隔，或输入 `:::` 回车进入多行粘贴，支持带引号拖入）：",
     ))
     .with_validator(required!(msg_required()))
     .with_help_message(tr(
-        "e.g. README.md;docs/;src/**/*.rs;https://example.com;https://docs.example.com**",
-        "示例：README.md;docs/;src/**/*.rs;https://example.com（多个用 ; 分隔）",
+        "e.g. README.md;docs/;\"D:\\My Docs\\spec.pdf\";https://example.com (quotes stripped automatically)",
+        "示例：README.md;docs/;\"D:\\文档\\说明.pdf\";https://example.com（自动去除首尾引号）",
     ))
     .prompt()?;
-    let paths = text
-        .split(';')
-        .filter_map(|v| {
-            let v = v.trim().to_string();
-            if v.is_empty() {
-                None
-            } else {
-                Some(v)
+    let trimmed = text.trim();
+    let raw_block = if let Some(after_start) = trimmed.strip_prefix(":::") {
+        if let Some(inline_body) = after_start.trim().strip_suffix(":::") {
+            inline_body.to_string()
+        } else {
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "Multi-line mode: paste one path/URL per line, end with `:::` + Enter.",
+                    "已进入多行粘贴模式：每行一个路径或 URL，最后新起一行输入 `:::` 回车结束。"
+                ))
+            );
+            let mut lines = Vec::new();
+            if !after_start.trim().is_empty() {
+                lines.push(after_start.trim().to_string());
             }
-        })
-        .collect();
+            let stdin = io::stdin();
+            let mut stdout = io::stdout();
+            loop {
+                print!("... ");
+                let _ = stdout.flush();
+                let mut buf = String::new();
+                if stdin.read_line(&mut buf)? == 0 {
+                    break;
+                }
+                let t = buf.trim();
+                if t == ":::" {
+                    break;
+                }
+                if let Some(before) = t.strip_suffix(":::") {
+                    if !before.trim().is_empty() {
+                        lines.push(before.trim().to_string());
+                    }
+                    break;
+                }
+                lines.push(t.to_string());
+            }
+            lines.join("\n")
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let paths = parse_document_paths_input(&raw_block);
+    if paths.is_empty() {
+        bail!(
+            "{}",
+            tr(
+                "No valid document paths provided.",
+                "未提供有效的文档路径。"
+            )
+        );
+    }
     Ok(paths)
 }
 

@@ -10,16 +10,31 @@
 
 > **Fork Notice:** This project is forked from [sigoden/aichat](https://github.com/sigoden/aichat). It uses an independent package/binary name (`aichat-lg`), config directory (`~/.config/aichat-lg`), and environment variable prefix (`AICHAT_LG_*`), so it can coexist cleanly with upstream `aichat` or be installed directly via Cargo.
 
-## Key Improvements over Upstream `aichat`
+## Key Improvements over Upstream `sigoden/aichat`
 
-Compared to [sigoden/aichat](https://github.com/sigoden/aichat), `aichat-lg` focuses on a **zero-doc, zero-manual-YAML** terminal workflow:
+Compared to upstream [sigoden/aichat](https://github.com/sigoden/aichat) (v0.30.0), `aichat-lg` (v0.34.0) focuses on a **zero-doc, zero-build, zero-manual-YAML** terminal workflow:
 
-- **Unified Configuration Center & Custom Presets (`--config` / `.config`)**: Interactive categorized configuration center covering all 38 top-level `config.yaml` options with fuzzy search, live effect & recommendation hints, `AICHAT_LG_*` env-override warnings, `list`/`get`/`set`/`unset` commands (including `mapping_tools` & `document_loaders` map entries), 4 built-in presets (`daily`, `coding`, `session`, `pipe`), and custom user presets (`save-preset` / `delete-preset` in `presets/`).
-- **Comment-Preserving Atomic YAML Editor & Full CLI CRUD**: Every provider, model, role, session, agent-config, RAG, and macro can be added, updated, or deleted from the CLI without editing YAML by hand — writes are atomic and **preserve all YAML comments**. Includes live model discovery & smart merging (`--update-models`, `--update-all-models`), per-model metadata editing (`--update-model`), provider proxy/timeout & platform fields (`--update-provider`), and confirmation prompts for interactive deletions.
-- **Built-in Zero-Doc Handbook & Health Diagnostics (`--guide` / `--doctor`)**: Built-in bilingual manual (`--guide [topic]`, `.guide`, `--config help [group|key|all]`) and one-command environment diagnostics (`--doctor`) checking `config.yaml` syntax/schema, active env overrides, external tools (`pdftotext`/`pandoc`/editor/shell), and default model connectivity.
+- **Zero-Build Dual-Track Function Calling & Tool Runtime (`functions/tools/`)**: Replaces upstream's external `argc` + `jq` + shim build toolchain (`llm-functions`) with a single zero-build workspace:
+  - **Script-first track (`functions/tools/<name>.<py|ps1|sh|js>`)**: Drop any standalone script carrying `# @tool` / `# @param` tags (or a `/// aichat-tool` YAML block); declarations are statically parsed live (< 8 KiB header read, no disk cache, no subprocesses), dispatched directly by file extension, and capture `stdout` automatically (`@output auto`).
+  - **Declarative CLI track (`functions/tools/<name>.json`)**: Non-programmers can bind existing CLI tools or scripts via `x_tool.command`, explicit `interpreter`, `cwd`, `cli_flags` (flags, arrays, negated booleans `!--no-flag`), and `stdin_param` — executed natively by Rust `TokioCommand` with zero wrapper scripts and automatic `.venv` detection for `.py` targets.
+  - **MCP-ready architecture & safety guardrails**: Multi-source `ToolSourceProvider` registry (`ScriptDirProvider` < optional `functions.json` override < `tools/*.json`, unified for global and agent scopes), lossless `JsonSchema` (`extra` + `raw_schema` preserving `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`), immediate parse error reporting with `file:line`, plus `--add-tool`, `--update-tool`, `--inspect-tool`, `--dump-tools`, `--test-tool`, `--delete-tool`, and guardrails (`max_tool_rounds`, `tool_timeout`, `tool_error_feedback`, `tool_concurrency: 1`).
+- **Unified Configuration Center & Custom Presets (`--config` / `.config`)**: Interactive categorized configuration center covering all 40+ top-level `config.yaml` options with fuzzy search, live effect & recommendation hints, `AICHAT_LG_*` env-override warnings, `list`/`get`/`set`/`unset` commands (including `mapping_tools` & `document_loaders` map entries), 4 built-in presets (`daily`, `coding`, `session`, `pipe`), and custom user presets (`save-preset` / `delete-preset` in `presets/`).
+- **Comment-Preserving Atomic YAML Editor & Full CLI CRUD**: Every provider, model, role, session, agent, RAG, macro, and tool can be added, updated, or deleted from the CLI without editing YAML by hand — writes are atomic and **preserve all YAML comments**. Includes live model discovery & smart merging (`--update-models`, `--update-all-models`), per-model metadata editing (`--update-model`), interactive RAG creation/editing (`--add-rag`, `--update-rag`, `--init-rag`), agent wizards with hot-reload (`--add-agent`, `--update-agent`), and confirmation prompts for interactive deletions.
+- **Built-in Zero-Doc Handbook & Health Diagnostics (`--guide` / `--doctor`)**: Built-in bilingual manual (`--guide [topic]`, `.guide`, `--config help [group|key|all]`) and one-command environment diagnostics (`--doctor`) checking `config.yaml` syntax/schema, active env overrides, external dependencies, tool target availability & declaration parse errors, and default model connectivity.
 - **Built-in Fuzzy Picker & Progressive Multi-Level Tab Completion**: Zero-dependency terminal fuzzy picker with preview pane and name/content search modes (opens automatically when selection flags or REPL dot-commands omit arguments); unified multi-level `<Tab>` completion across PowerShell, Bash, Zsh, Fish, and Nushell with runtime toggles (`multi_level_completion`, `completion_picker`).
-- **Enhanced REPL & First-Run Onboarding**: Adds `.undo`, `.rewind` (interactive preview picker), `.retry`, `.set --save` with hot-reload for `keybindings`/`editor`, local file path Tab completion for `.file`, and a first-run wizard chaining provider setup, UI language selection, and the optional `daily` preset.
-- **Full Bilingual UI (English / 中文) & Cross-Platform Polish**: Complete English/Chinese localization (`--language`, `--set-language`, `.set language`, `AICHAT_LG_LANGUAGE=auto`), Windows UTF-8 console encoding fixes, and pre-built **Android Termux** release binaries (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`).
+- **Enhanced REPL, Server Auth & Cross-Platform Polish**: Adds `.undo`, `.rewind` (interactive preview picker), `.retry`, `.tools`, `.set --save` with hot-reload for `keybindings`/`editor`, local file path Tab completion for `.file`, Bearer token auth for `--serve` (`--serve-api-key`), streaming inline error detection & retry, full English/Chinese UI (`--language`, `--set-language`), Windows UTF-8 console fixes, and pre-built **Android Termux** binaries (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`).
+
+### At-a-Glance Comparison: Upstream `aichat` vs `aichat-lg`
+
+| Area | Upstream `sigoden/aichat` (v0.30.0) | `aichat-lg` (v0.34.0) |
+| --- | --- | --- |
+| **Tool Declaration & Dispatch** | External `llm-functions` repo + `argc`/`jq` build step generating `.cmd`/symlink shims into `bin/`; `functions.json` only | Unified zero-build `functions/tools/` workspace: live `@tool` / `/// aichat-tool` script header parsing + Rust-native declarative CLI binding (`.json` with `command`/`interpreter`/`cwd`/`stdin_param`/`.venv`); optional `functions.json` override & `bin/` compatible |
+| **Tool Debugging & Guardrails** | No built-in CLI tool CRUD/test/inspect; synchronous execution with no timeout or error feedback | `--add-tool`/`--update-tool`/`--inspect-tool`/`--dump-tools`/`--test-tool`/`--delete-tool`, REPL `.tools`; async executor with `tool_timeout` (default `60s`), `max_tool_rounds`, `tool_error_feedback`, `tool_concurrency` (default `1`), output truncation guard |
+| **Schema Fidelity (MCP-Ready)** | Fixed 8-field `JsonSchema` struct (unknown keywords dropped); single-file `Functions::init` | Lossless `JsonSchema` (`extra` + `raw_schema` passthrough for `$ref`/`oneOf`/`format`/`additionalProperties`) + pluggable `ToolSourceProvider` merge pipeline |
+| **Config & Resource CRUD** | Manual YAML editing; only `--list-*` flags | `--config` center + presets + comment-preserving atomic YAML editor; full `--add-*`/`--update-*`/`--delete-*` for providers, models, roles, sessions, agents, RAGs, macros, tools |
+| **Interactive Selection & Completion** | Basic static shell completions; flags require exact argument values | Omitting values opens built-in fuzzy picker with preview; progressive multi-level `<Tab>` completion across pwsh/bash/zsh/fish/nu |
+| **Docs, Diagnostics & i18n** | External wiki only; English-only UI | Built-in bilingual `--guide` & `--config help`; `--doctor` health check; full English/Chinese UI (`--language en\|zh\|auto`) |
+| **REPL & Runtime** | Basic REPL without turn rollback or inline tool management | `.undo`, `.rewind`, `.retry`, `.tools`, `.set --save` hot-reload, `.file` path completion, `--serve-api-key`, Windows UTF-8 & Termux builds |
 
 ## Install
 
@@ -155,7 +170,8 @@ An interactive Chat-REPL with tab autocompletion (commands, models, roles, sessi
 | `.agent [name] [session] [key=value]...` | Use an agent (picker if omitted), optionally with variables |
 | `.starter` `.edit agent-config` `.info agent` `.exit agent` | Agent starters, config, info and exit |
 | `.rag [name]` `.edit rag-docs` `.rebuild rag` `.sources rag` `.info rag` `.exit rag` | Manage the RAG knowledge base |
-| `.macro [name] [text]` | Create or execute a macro (picker if omitted) |
+| `.macro [name] [text]` / `.info macro [name]` | Create, inspect or execute a macro (picker if omitted) |
+| `.tools [info\|add\|update\|inspect\|dump\|test\|delete\|off\|<spec>]` / `.info tools` | Hot-reload, create, inspect, dump, test or toggle AI tools live in REPL |
 | `.file <file\|dir\|url\|cmd\|loader:resource\|%%>... [-- text]` | Attach inputs and ask in one go |
 | `.copy` | Copy the last response to the clipboard |
 | `.set [--save] [key] [value]` | Change runtime settings (all 30+ settings; add `--save` to persist to `config.yaml`; omit args for interactive picker; `keybindings`/`editor` hot-reload) |
@@ -240,7 +256,7 @@ Integrate external documents into your LLM conversations for more accurate and c
 
 Retrieval is **hybrid**: HNSW vector search and BM25 keyword search run in parallel, and results are fused with Reciprocal Rank Fusion — or re-scored by a reranker model when `rag_reranker_model` is configured.
 
-CLI: `--rag [RAG]`, `--rebuild-rag`, `--delete-rag`, `--list-rags`. REPL: `.rag`, `.edit rag-docs`, `.rebuild rag`, `.sources rag` (citation sources of the last query).
+CLI: `--rag [RAG]`, `--add-rag [RAG]`, `--update-rag [RAG]`, `--init-rag`, `--rebuild-rag`, `--delete-rag [RAG]`, `--list-rags`. REPL: `.rag`, `.edit rag-docs`, `.rebuild rag`, `.sources rag` (citation sources of the last query).
 
 ### Function Calling
 
@@ -250,7 +266,23 @@ See [llm-functions](https://github.com/sigoden/llm-functions) to help you make t
 
 #### AI Tools
 
-Integrate external tools to automate tasks, retrieve information, and perform actions directly within your workflow. Tool calls are de-duplicated and loop-protected, and results are fed back into the conversation automatically.
+Integrate external tools to automate tasks, retrieve information, and perform actions directly within your workflow. Tools live in a unified zero-build directory (`functions/tools/`):
+
+- **Script-first tools (`functions/tools/<name>.<py|ps1|sh|js>`):** add `# @tool` / `# @param` comments (or a `/// aichat-tool` YAML block) at the top of the script; schemas are parsed live with no build step, and stdout is captured automatically (`@output auto`).
+- **Declarative CLI bindings (`functions/tools/<name>.json`):** bind existing CLI tools/scripts via `x_tool.command`, `interpreter`, `cwd`, `cli_flags` (flags, arrays, negated booleans `!--no-flag`), and `stdin_param` — executed natively by Rust with zero wrapper script.
+- **Optional override & upstream compatibility:** `functions/functions.json` acts as an optional override by tool name (and remains compatible with existing `sigoden/llm-functions` setups under `functions/bin/`).
+
+CLI: `--use-tools/--tools [TOOLS]`, `--add-tool [TOOL]`, `--update-tool [TOOL]`, `--inspect-tool [TOOL]`, `--dump-tools` (prints the final merged LLM JSON declarations array; composable with `--agent` / `--use-tools`), `--test-tool [TOOL]`, `--delete-tool [TOOL]`, `--list-tools`.
+
+**Function Calling Guardrails & Configuration (`config.yaml`):**
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `max_tool_rounds` | `8` | Maximum recursive tool-calling rounds per user turn (`0` = unlimited). |
+| `tool_timeout` | `60` | Per-tool subprocess timeout in seconds (`0` = unlimited). **Behavior difference vs upstream `aichat`:** upstream imposes no timeout; slow tools such as `web_search_tavily` or `execute_command` will be terminated after 60s unless you raise this value or set `tool_timeout: 0`. |
+| `tool_error_feedback` | `true` | Feed tool failures/timeouts back to the LLM as JSON so it can self-correct instead of aborting the turn. |
+| `tool_fallback_stdout` | `false` | Global fallback to stdout when `$LLM_OUTPUT` is absent/empty (`@tool` scripts and declarative CLI bindings capture stdout automatically by default). |
+| `tool_concurrency` | `1` | Maximum concurrent tool calls per model turn. Defaults to `1` (sequential) to preserve side-effect ordering (e.g. write then read) and prevent interleaved terminal output; raise to `2–4` only for read-only parallel tools. |
 
 ![aichat-tool](https://github.com/user-attachments/assets/7459a111-7258-4ef0-a2dd-624d0f1b4f92)
 
@@ -260,7 +292,7 @@ AI Agent = Instructions (Prompt) + Tools (Function Callings) + Documents (RAG).
 
 ![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
 
-CLI: `--agent/-a [AGENT]`, `--agent-variable <NAME> <VALUE>`, `--update-agent-config [AGENT]`, `--delete-agent-data [AGENT]`, `--list-agents`.
+CLI: `--agent/-a [AGENT]`, `--add-agent [AGENT]`, `--agent-variable <NAME> <VALUE>`, `--update-agent [AGENT]`, `--update-agent-config [AGENT]`, `--delete-agent [AGENT]`, `--delete-agent-data [AGENT]`, `--list-agents`.
 
 ### Local Server Capabilities
 
@@ -342,7 +374,7 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 ```
 
 - **Important for PowerShell users with `PSFzf` / `MenuComplete`:** place the `Invoke-Expression` line **after** `Set-PSReadLineKeyHandler -Key Tab` in `$PROFILE` if you want `<Tab>` to open `aichat-lg`'s built-in preview fuzzy picker directly (it still delegates non-`aichat-lg` commands back to `Invoke-FzfTabCompletion` / `MenuComplete`). Even if placed earlier, multi-level list completion works seamlessly inside `PSFzf` / `MenuComplete`.
-- **Important if building from source:** make sure the `aichat-lg` binary in your `$PATH` is the same newly built binary used in `--completions`.
+- **Important if building from source:** after `cargo build --release`, install the updated binary into your `$PATH` (e.g. `cargo install --path . --force`) and reload your shell completion script so `<Tab>` completion and newly added flags stay in sync.
 - **Dynamic completion tuning (no script reload required):**
   - `aichat-lg --config set multi_level_completion true|false` — enable/disable multi-level `<Tab>` completion (default: `true`)
   - `aichat-lg --config set completion_picker auto|always|never` — control when `<Tab>` opens the full-screen fuzzy picker vs. inline list (default: `auto`)
@@ -355,8 +387,9 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 | Provider | `--add-provider`, `--update-provider`, `--delete-provider`, `--list-providers` |
 | Session | `-s/--session`, `--temp-session` (`--ts`), `--empty-session`, `--save-session`, `--update-session`, `--delete-session`, `--list-sessions` |
 | Role | `-r/--role`, `--add-role [ROLE] [TEXT]`, `--update-role`, `--delete-role`, `--list-roles` |
-| Agent | `-a/--agent`, `--agent-variable <NAME> <VALUE>`, `--update-agent-config`, `--delete-agent-data`, `--list-agents` |
-| RAG | `--rag`, `--rebuild-rag`, `--delete-rag`, `--list-rags` |
+| Agent | `-a/--agent`, `--add-agent`, `--agent-variable <NAME> <VALUE>`, `--update-agent`, `--update-agent-config`, `--delete-agent`, `--delete-agent-data`, `--list-agents` |
+| Tool | `--use-tools`/`--tools`, `--add-tool`, `--update-tool`, `--inspect-tool`, `--dump-tools`, `--test-tool`, `--delete-tool`, `--list-tools` |
+| RAG | `--rag`, `--add-rag`, `--update-rag`, `--init-rag`, `--rebuild-rag`, `--delete-rag`, `--list-rags` |
 | Macro | `--macro`, `--add-macro`, `--update-macro`, `--delete-macro`, `--list-macros` |
 | General | `--config [ARGS]`, `--guide [TOPIC]`, `--doctor`, `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
 

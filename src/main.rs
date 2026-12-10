@@ -8,6 +8,7 @@ mod rag;
 mod render;
 mod repl;
 mod serve;
+mod tool_script;
 #[macro_use]
 mod utils;
 
@@ -135,7 +136,8 @@ async fn main() -> Result<()> {
     if (!cli.complete.is_empty() || !cli.complete_list.is_empty())
         && !Config::config_file().exists()
     {
-        let fallback = Config::default();
+        let mut fallback = Config::default();
+        let _ = fallback.ensure_functions_loaded_quiet();
         handle_cli_completion(&fallback, &cli.complete, &cli.complete_list);
         return Ok(());
     }
@@ -171,14 +173,17 @@ async fn main() -> Result<()> {
         || cli.update_role.is_some()
         || cli.delete_role.is_some()
         || cli.add_agent.is_some()
+        || cli.update_agent.is_some()
         || cli.update_agent_config.is_some()
         || cli.delete_agent.is_some()
         || cli.delete_agent_data.is_some()
         || cli.add_tool.is_some()
         || cli.update_tool.is_some()
+        || cli.inspect_tool.is_some()
         || cli.test_tool.is_some()
         || cli.delete_tool.is_some()
         || cli.add_rag.is_some()
+        || cli.update_rag.is_some()
         || cli.delete_rag.is_some()
         || cli.add_macro.is_some()
         || cli.update_macro.is_some()
@@ -191,6 +196,7 @@ async fn main() -> Result<()> {
         || cli.list_roles
         || cli.list_agents
         || cli.list_tools
+        || cli.dump_tools
         || cli.list_rags
         || cli.list_macros
         || cli.list_sessions;
@@ -228,12 +234,16 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     let abort_signal = create_abort_signal();
 
     if !cli.complete.is_empty() || !cli.complete_list.is_empty() {
+        let _ = config.write().ensure_functions_loaded_quiet();
         handle_cli_completion(&config.read(), &cli.complete, &cli.complete_list);
         return Ok(());
     }
 
     if !cli.pick.is_empty() {
         let kind = &cli.pick[0];
+        if matches!(kind.as_str(), "tool" | "use-tools") {
+            let _ = config.write().ensure_functions_loaded_quiet();
+        }
         let query = cli.pick.get(1).map(|s| s.as_str());
         if let Some(value) = config.read().pick_item(kind, query)? {
             println!("{value}");
@@ -335,6 +345,10 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         let _ = config.read().add_agent(agent_arg.as_deref())?;
         handled_management_cmd = true;
     }
+    if let Some(agent_arg) = &cli.update_agent {
+        Config::update_agent(&config, agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
     if let Some(agent_arg) = &cli.update_agent_config {
         Config::update_agent_config(&config, agent_arg.as_deref())?;
         handled_management_cmd = true;
@@ -355,6 +369,10 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         Config::update_tool(&config, tool_arg.as_deref())?;
         handled_management_cmd = true;
     }
+    if let Some(tool_arg) = &cli.inspect_tool {
+        Config::inspect_tool(&config, tool_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
     if let Some(tool_arg) = &cli.test_tool {
         Config::test_tool(&config, tool_arg.as_deref(), abort_signal.clone()).await?;
         handled_management_cmd = true;
@@ -366,6 +384,10 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     if let Some(rag_arg) = &cli.add_rag {
         let _ =
             Config::add_rag(&config, rag_arg.as_deref(), &cli.file, abort_signal.clone()).await?;
+        handled_management_cmd = true;
+    }
+    if let Some(rag_arg) = &cli.update_rag {
+        Config::update_rag(&config, rag_arg.as_deref(), abort_signal.clone()).await?;
         handled_management_cmd = true;
     }
     if let Some(rag_arg) = &cli.delete_rag {
@@ -391,6 +413,7 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         && !cli.list_sessions
         && !cli.list_agents
         && !cli.list_tools
+        && !cli.dump_tools
         && !cli.list_rags
         && !cli.list_macros
         && !cli.info
@@ -420,6 +443,7 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         return Ok(());
     }
     if cli.list_tools {
+        config.write().ensure_functions_loaded()?;
         let tools = config.read().list_tool_names().join("\n");
         println!("{tools}");
         return Ok(());
@@ -612,6 +636,12 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     if cli.save_session {
         config.write().set_save_session_this_time()?;
     }
+    if cli.dump_tools {
+        config.write().ensure_functions_loaded()?;
+        let out = config.read().dump_tools_json()?;
+        println!("{out}");
+        return Ok(());
+    }
     if cli.info {
         let info = config.read().info()?;
         println!("{info}");
@@ -622,6 +652,24 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     }
     let is_repl = config.read().working_mode.is_repl();
     if cli.rebuild_rag {
+        if config.read().rag.is_none() && *IS_STDOUT_TERMINAL {
+            let rags = Config::list_rags();
+            if rags.is_empty() {
+                bail!(
+                    "{}",
+                    tr(
+                        "No RAG knowledge bases found to rebuild. Run `aichat-lg --add-rag` first.",
+                        "暂无可重建的 RAG 知识库，请先运行 `aichat-lg --add-rag`。"
+                    )
+                );
+            }
+            let picked = config.read().pick_item("rag", None)?;
+            if let Some(picked) = picked {
+                Config::use_rag(&config, Some(&picked), abort_signal.clone()).await?;
+            } else {
+                return Ok(());
+            }
+        }
         Config::rebuild_rag(&config, abort_signal.clone()).await?;
         if is_repl {
             return Ok(());

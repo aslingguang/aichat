@@ -12,7 +12,9 @@ mod settings;
 mod tools;
 mod yaml_edit;
 
-pub use self::agent::{complete_agent_variables, list_agents, Agent, AgentVariables};
+pub use self::agent::{
+    complete_agent_variable_names, complete_agent_variables, list_agents, Agent, AgentVariables,
+};
 pub use self::completion::resolve_cli_completion;
 pub use self::doctor::run_doctor;
 pub use self::guide::{print_config_help, print_guide};
@@ -93,6 +95,7 @@ const SESSIONS_DIR_NAME: &str = "sessions";
 const RAGS_DIR_NAME: &str = "rags";
 const FUNCTIONS_DIR_NAME: &str = "functions";
 const FUNCTIONS_FILE_NAME: &str = "functions.json";
+const FUNCTIONS_TOOLS_DIR_NAME: &str = "tools";
 const FUNCTIONS_BIN_DIR_NAME: &str = "bin";
 const AGENTS_DIR_NAME: &str = "agents";
 const PRESETS_DIR_NAME: &str = "presets";
@@ -205,6 +208,8 @@ pub struct Config {
     #[serde(skip)]
     pub functions: Functions,
     #[serde(skip)]
+    pub functions_loaded: bool,
+    #[serde(skip)]
     pub working_mode: WorkingMode,
     #[serde(skip)]
     pub last_message: Option<LastMessage>,
@@ -241,7 +246,7 @@ impl Default for Config {
             tool_timeout: 60,
             tool_error_feedback: true,
             tool_fallback_stdout: false,
-            tool_concurrency: 4,
+            tool_concurrency: 1,
 
             repl_prelude: None,
             cmd_prelude: None,
@@ -285,6 +290,7 @@ impl Default for Config {
 
             model: Default::default(),
             functions: Default::default(),
+            functions_loaded: false,
             working_mode: WorkingMode::Cmd,
             last_message: None,
 
@@ -336,7 +342,12 @@ impl Config {
                 config.set_wrap(&wrap)?;
             }
 
-            config.load_functions()?;
+            // On-demand tool loading: skip scanning `functions/tools/` on plain non-tool Cmd invocations.
+            if config.working_mode.is_repl()
+                || (config.function_calling && config.use_tools.is_some())
+            {
+                config.ensure_functions_loaded()?;
+            }
 
             config.setup_model()?;
             config.setup_document_loaders();
@@ -1923,6 +1934,9 @@ impl Config {
     }
 
     pub fn set_use_tools(&mut self, value: Option<String>) {
+        if value.is_some() {
+            let _ = self.ensure_functions_loaded();
+        }
         match self.role_like_mut() {
             Some(role_like) => role_like.set_use_tools(value),
             None => self.use_tools = value,
@@ -2614,6 +2628,61 @@ impl Config {
                 false,
                 true,
             ),
+            "use-tools" => {
+                let mut items = vec![
+                    PickerItem {
+                        value: "all".into(),
+                        label: "all".into(),
+                        search_secondary: "all enable 全部 启用".into(),
+                        detail: tr("Enable all declared tools", "启用全部已声明工具").into(),
+                        preview: tr(
+                            "Enable every declared tool for this run.",
+                            "为本次对话启用全部已声明工具。",
+                        )
+                        .into(),
+                    },
+                    PickerItem {
+                        value: "null".into(),
+                        label: "null".into(),
+                        search_secondary: "null none off disable 关闭 禁用".into(),
+                        detail: tr("Disable tools", "关闭工具调用").into(),
+                        preview: tr(
+                            "Disable function calling for this run.",
+                            "在本次对话中关闭工具调用。",
+                        )
+                        .into(),
+                    },
+                ];
+                for (alias, targets) in &self.mapping_tools {
+                    items.push(PickerItem {
+                        value: alias.clone(),
+                        label: alias.clone(),
+                        search_secondary: format!("alias 别名 {targets}"),
+                        detail: format!("[{}] {targets}", tr("alias", "别名")),
+                        preview: format!(
+                            "{}: {alias}\n{}: {targets}",
+                            tr("Alias", "工具组别名"),
+                            tr("Targets", "包含工具")
+                        ),
+                    });
+                }
+                for d in self.functions.declarations() {
+                    let first_line = d.description.lines().next().unwrap_or("").trim();
+                    items.push(PickerItem {
+                        value: d.name.clone(),
+                        label: d.name.clone(),
+                        search_secondary: d.description.clone(),
+                        detail: first_line.chars().take(48).collect(),
+                        preview: serde_json::to_string_pretty(d).unwrap_or_default(),
+                    });
+                }
+                (
+                    tr("Select Tools / Alias", "选择工具或工具组别名").to_string(),
+                    items,
+                    false,
+                    true,
+                )
+            }
             "agent" => (
                 tr("Select Agent", "选择智能体").to_string(),
                 Self::build_agent_picker_items(),
@@ -3201,7 +3270,11 @@ impl Config {
             })
             .collect::<Vec<_>>();
         if new_document_paths.is_empty() || new_document_paths == document_paths {
-            bail!("No changes")
+            println!(
+                "✓ {}",
+                tr("No document changes detected.", "未检测到文档变更。")
+            );
+            return Ok(());
         }
         rag.refresh_document_paths(&new_document_paths, false, config, abort_signal)
             .await?;
@@ -3372,12 +3445,12 @@ impl Config {
         }
     }
 
-    pub fn edit_agent_config(&self) -> Result<()> {
+    pub fn edit_agent_config(&mut self) -> Result<()> {
         let agent_name = match &self.agent {
-            Some(agent) => agent.name(),
+            Some(agent) => agent.name().to_string(),
             None => bail!("No agent"),
         };
-        let agent_config_path = Config::agent_config_file(agent_name);
+        let agent_config_path = Config::agent_config_file(&agent_name);
         ensure_parent_exists(&agent_config_path)?;
         if !agent_config_path.exists() {
             std::fs::write(
@@ -3388,10 +3461,72 @@ impl Config {
         }
         let editor = self.editor()?;
         edit_file(&editor, &agent_config_path)?;
-        println!(
-            "NOTE: Remember to reload the agent if there are changes made to '{}'",
-            agent_config_path.display()
-        );
+
+        let mut agent = self.agent.take().ok_or_else(|| anyhow!("No agent"))?;
+        let reload_res = agent.reload_config(self);
+        self.agent = Some(agent);
+        match reload_res {
+            Ok(()) => {
+                println!(
+                    "✓ {} '{}'.",
+                    tr("Reloaded agent config from", "已自动重新加载智能体配置："),
+                    agent_config_path.display()
+                );
+            }
+            Err(err) => {
+                println!(
+                    "{}",
+                    warning_text(&format!(
+                        "⚠ {} '{}': {err:#}",
+                        tr(
+                            "Saved config file, but hot-reload failed (check syntax or restart agent)",
+                            "配置已保存，但热重载失败（请检查语法或重新进入智能体）"
+                        ),
+                        agent_config_path.display()
+                    ))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn edit_agent_definition(&mut self) -> Result<()> {
+        let agent_name = match &self.agent {
+            Some(agent) => agent.name().to_string(),
+            None => bail!("No agent"),
+        };
+        let index_path = Config::agent_functions_dir(&agent_name).join("index.yaml");
+        let editor = self.editor()?;
+        edit_file(&editor, &index_path)?;
+
+        let mut agent = self.agent.take().ok_or_else(|| anyhow!("No agent"))?;
+        let reload_res = agent.reload_definition();
+        self.agent = Some(agent);
+        match reload_res {
+            Ok(()) => {
+                println!(
+                    "✓ {} '{}'.",
+                    tr(
+                        "Reloaded agent definition from",
+                        "已自动重新加载智能体定义："
+                    ),
+                    index_path.display()
+                );
+            }
+            Err(err) => {
+                println!(
+                    "{}",
+                    warning_text(&format!(
+                        "⚠ {} '{}': {err:#}",
+                        tr(
+                            "Saved index.yaml, but hot-reload failed (check YAML syntax)",
+                            "index.yaml 已保存，但热重载失败（请检查 YAML 语法）"
+                        ),
+                        index_path.display()
+                    ))
+                );
+            }
+        }
         Ok(())
     }
 
@@ -3432,16 +3567,68 @@ impl Config {
         names.contains(&name.to_string())
     }
 
+    pub fn macro_info(name: &str) -> Result<String> {
+        let m = Self::load_macro(name)?;
+        let path = Self::macro_file(name);
+        let mut lines = vec![
+            format!("{}: {name}", tr("Macro", "宏名称")),
+            format!("{}: {}", tr("File", "文件路径"), path.display()),
+            format!("{}: {}", tr("Usage", "用法"), m.usage(name)),
+        ];
+        if !m.variables.is_empty() {
+            lines.push(format!("{}:", tr("Variables", "参数变量")));
+            for v in &m.variables {
+                let mut tags = Vec::new();
+                if v.rest {
+                    tags.push("rest");
+                }
+                if let Some(def) = &v.default {
+                    lines.push(format!(
+                        "  - {} ({}default={def})",
+                        v.name,
+                        if tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}, ", tags.join(", "))
+                        }
+                    ));
+                } else {
+                    lines.push(format!(
+                        "  - {} ({})",
+                        v.name,
+                        if tags.is_empty() {
+                            tr("required", "必填").to_string()
+                        } else {
+                            format!("{}, {}", tags.join(", "), tr("required", "必填"))
+                        }
+                    ));
+                }
+            }
+        }
+        lines.push(format!("{} ({}):", tr("Steps", "执行步骤"), m.steps.len()));
+        for (i, step) in m.steps.iter().enumerate() {
+            lines.push(format!("  {}. {step}", i + 1));
+        }
+        Ok(lines.join("\n"))
+    }
+
     pub fn new_macro(&mut self, name: &str) -> Result<()> {
         if self.macro_flag {
             bail!("No macro");
         }
-        let ans = localized_confirm(tr("Create a new macro?", "是否创建新宏？"), true).prompt()?;
+        let ans = localized_confirm(
+            &format!(
+                "{} '{name}'?",
+                tr(
+                    "Macro not found. Create a new macro",
+                    "未找到该宏，是否立即新建宏"
+                )
+            ),
+            true,
+        )
+        .prompt()?;
         if ans {
-            let macro_path = Self::macro_file(name);
-            ensure_parent_exists(&macro_path)?;
-            let editor = self.editor()?;
-            edit_file(&editor, &macro_path)?;
+            let _ = self.add_macro_returning_name(Some(name))?;
         } else {
             bail!("No macro");
         }
@@ -3542,9 +3729,65 @@ impl Config {
                         map_completion_values(self.list_sessions())
                     }
                 }
-                ".rag" => map_completion_values(Self::list_rags()),
-                ".agent" => map_completion_values(list_agents()),
-                ".macro" => map_completion_values(Self::list_macros()),
+                ".rag" => Self::list_rags()
+                    .into_iter()
+                    .map(|name| {
+                        let path = Self::rags_dir().join(format!("{name}.yaml"));
+                        let (detail, _) = summarize_rag_file(&path);
+                        let desc = if detail.is_empty() {
+                            None
+                        } else {
+                            Some(detail)
+                        };
+                        (name, desc)
+                    })
+                    .collect(),
+                ".agent" => list_agents()
+                    .into_iter()
+                    .map(|name| {
+                        let index_path = Self::agent_functions_dir(&name).join("index.yaml");
+                        let (detail, _) = summarize_agent_file(&index_path);
+                        let desc = if detail.is_empty() {
+                            None
+                        } else {
+                            Some(detail)
+                        };
+                        (name, desc)
+                    })
+                    .collect(),
+                ".macro" => Self::list_macros()
+                    .into_iter()
+                    .map(|name| {
+                        let desc = Self::load_macro(&name).ok().map(|m| m.usage(&name));
+                        (name, desc)
+                    })
+                    .collect(),
+                ".info" => vec![
+                    (
+                        "role".into(),
+                        Some(tr("Show role info", "显示当前角色信息").into()),
+                    ),
+                    (
+                        "session".into(),
+                        Some(tr("Show session info", "显示当前会话信息").into()),
+                    ),
+                    (
+                        "rag".into(),
+                        Some(tr("Show RAG info", "显示当前 RAG 信息").into()),
+                    ),
+                    (
+                        "agent".into(),
+                        Some(tr("Show agent info", "显示当前智能体信息").into()),
+                    ),
+                    (
+                        "tools".into(),
+                        Some(tr("Show tools status & list", "显示工具状态与清单").into()),
+                    ),
+                    (
+                        "macro ".into(),
+                        Some(tr("Inspect a saved macro", "查看指定宏的参数与步骤").into()),
+                    ),
+                ],
                 ".starter" => match &self.agent {
                     Some(agent) => agent
                         .conversation_starters()
@@ -3670,8 +3913,8 @@ impl Config {
                             "tools".into(),
                             Some(
                                 tr(
-                                    "Function calling & tools config guide (functions.json + functions/bin/)",
-                                    "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                                    "Function calling & tools guide (functions/tools/ zero-build workspace)",
+                                    "工具/函数调用配置指南（functions/tools/ 零构建双轨工作区）",
                                 )
                                 .into(),
                             ),
@@ -3693,54 +3936,105 @@ impl Config {
                     ]
                 }
                 ".tools" => {
-                    let mut v = vec![
-                        (
-                            "all".into(),
-                            Some(tr("Enable all tools", "启用全部工具").into()),
-                        ),
-                        (
-                            "null".into(),
-                            Some(tr("Disable tools", "关闭工具调用").into()),
-                        ),
-                        (
-                            "add".into(),
-                            Some(
-                                tr(
-                                    "Generate functions.json entry & script skeleton",
-                                    "创建工具声明与单文件脚本骨架",
-                                )
-                                .into(),
+                    if let Some((prefix_part, _)) = args[0].rsplit_once(',') {
+                        let used: HashSet<&str> = prefix_part
+                            .split(',')
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let prefix = format!("{prefix_part},");
+                        let mut v = Vec::new();
+                        for alias in self.mapping_tools.keys() {
+                            if !used.contains(alias.as_str()) {
+                                v.push((
+                                    format!("{prefix}{alias}"),
+                                    Some(tr("Tool alias", "工具组别名").into()),
+                                ));
+                            }
+                        }
+                        for d in self.functions.declarations() {
+                            if !used.contains(d.name.as_str()) {
+                                v.push((
+                                    format!("{prefix}{}", d.name),
+                                    Some(d.description.lines().next().unwrap_or("").to_string()),
+                                ));
+                            }
+                        }
+                        v
+                    } else {
+                        let mut v = vec![
+                            (
+                                "all".into(),
+                                Some(tr("Enable all tools", "启用全部工具").into()),
                             ),
-                        ),
-                        (
-                            "update".into(),
-                            Some(
-                                tr(
-                                    "Edit tool script/description or regenerate skeleton",
-                                    "编辑工具脚本/描述或重新生成骨架",
-                                )
-                                .into(),
+                            (
+                                "null".into(),
+                                Some(tr("Disable tools", "关闭工具调用").into()),
                             ),
-                        ),
-                        (
-                            "test".into(),
-                            Some(tr("Test a tool locally", "本地测试工具").into()),
-                        ),
-                        (
-                            "info".into(),
-                            Some(tr("Show tool status", "查看工具状态与列表").into()),
-                        ),
-                    ];
-                    for alias in self.mapping_tools.keys() {
-                        v.push((alias.clone(), Some(tr("Tool alias", "工具组别名").into())));
+                            (
+                                "add".into(),
+                                Some(
+                                    tr(
+                                        "Bind CLI (declarative JSON) or create `@tool` script",
+                                        "绑定现成命令（声明式直调）或创建 `@tool` 脚本",
+                                    )
+                                    .into(),
+                                ),
+                            ),
+                            (
+                                "update ".into(),
+                                Some(
+                                    tr(
+                                        "Edit tool script, declarative CLI config, or JSON",
+                                        "编辑工具脚本、声明式配置或 JSON 声明",
+                                    )
+                                    .into(),
+                                ),
+                            ),
+                            (
+                                "inspect ".into(),
+                                Some(
+                                    tr(
+                                        "Inspect tool source & parsed LLM JSON Schema",
+                                        "查看工具来源与最终 JSON Schema",
+                                    )
+                                    .into(),
+                                ),
+                            ),
+                            (
+                                "test ".into(),
+                                Some(tr("Test a tool locally", "本地测试工具").into()),
+                            ),
+                            (
+                                "delete ".into(),
+                                Some(tr("Delete tool(s)", "删除工具").into()),
+                            ),
+                            (
+                                "dump".into(),
+                                Some(
+                                    tr(
+                                        "Dump final merged LLM JSON declarations",
+                                        "导出最终合并后的大模型 JSON 声明",
+                                    )
+                                    .into(),
+                                ),
+                            ),
+                            (
+                                "info".into(),
+                                Some(tr("Show tool status", "查看工具状态与列表").into()),
+                            ),
+                        ];
+                        for alias in self.mapping_tools.keys() {
+                            v.push((alias.clone(), Some(tr("Tool alias", "工具组别名").into())));
+                        }
+                        for d in self.functions.declarations() {
+                            v.push((
+                                d.name.clone(),
+                                Some(d.description.lines().next().unwrap_or("").to_string()),
+                            ));
+                        }
+                        v
                     }
-                    for d in self.functions.declarations() {
-                        v.push((
-                            d.name.clone(),
-                            Some(d.description.lines().next().unwrap_or("").to_string()),
-                        ));
-                    }
-                    v
                 }
                 ".delete" => map_completion_values(vec![
                     "role",
@@ -3810,6 +4104,29 @@ impl Config {
                 .into_iter()
                 .map(|v| (v, None))
                 .collect();
+        } else if cmd == ".tools"
+            && args.len() == 2
+            && matches!(args[0], "update" | "edit" | "inspect" | "test" | "delete" | "rm")
+        {
+            values = self
+                .functions
+                .declarations()
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        Some(d.description.lines().next().unwrap_or("").to_string()),
+                    )
+                })
+                .collect();
+        } else if cmd == ".info" && args.len() == 2 && args[0] == "macro" {
+            values = Self::list_macros()
+                .into_iter()
+                .map(|name| {
+                    let desc = Self::load_macro(&name).ok().map(|m| m.usage(&name));
+                    (name, desc)
+                })
+                .collect();
         } else if cmd == ".agent" {
             if args.len() == 2 {
                 let dir = Self::agent_data_dir(args[0]).join(SESSIONS_DIR_NAME);
@@ -3818,7 +4135,18 @@ impl Config {
                     .map(|v| (v, None))
                     .collect();
             }
-            values.extend(complete_agent_variables(args[0]));
+            let used_keys: HashSet<&str> = args[1..args.len().saturating_sub(1)]
+                .iter()
+                .filter_map(|tok| tok.split_once('=').map(|(k, _)| k))
+                .collect();
+            values.extend(
+                complete_agent_variables(args[0])
+                    .into_iter()
+                    .filter(|(k, _)| {
+                        let name = k.trim_end_matches('=');
+                        !used_keys.contains(name)
+                    }),
+            );
         };
         fuzzy_filter(values, |v| v.0.as_str(), filter)
     }
@@ -4024,6 +4352,9 @@ impl Config {
     }
 
     pub fn before_chat_completion(&mut self, input: &Input) -> Result<()> {
+        if self.function_calling && input.role().use_tools().is_some() {
+            self.ensure_functions_loaded()?;
+        }
         self.last_message = Some(LastMessage::new(input.clone(), String::new()));
         Ok(())
     }
@@ -4393,8 +4724,28 @@ impl Config {
         }
     }
 
-    fn load_functions(&mut self) -> Result<()> {
-        self.functions = Functions::init(&Self::functions_file())?;
+    pub fn ensure_functions_loaded(&mut self) -> Result<()> {
+        if !self.functions_loaded {
+            self.reload_functions()?;
+        }
+        Ok(())
+    }
+
+    /// Load tool declarations silently (without printing parse warnings to stderr).
+    /// Used by shell completion (`--complete`/`--complete-list`) and fuzzy pickers (`--pick`)
+    /// so stderr output never corrupts the active terminal prompt line.
+    pub fn ensure_functions_loaded_quiet(&mut self) -> Result<()> {
+        if !self.functions_loaded {
+            self.functions = Functions::init_dir(&Self::functions_dir())?;
+            self.functions_loaded = true;
+        }
+        Ok(())
+    }
+
+    pub fn reload_functions(&mut self) -> Result<()> {
+        self.functions = Functions::init_dir(&Self::functions_dir())?;
+        self.functions.report_warnings_to_stderr();
+        self.functions_loaded = true;
         Ok(())
     }
 

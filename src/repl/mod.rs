@@ -34,7 +34,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 43]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 45]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", "显示此帮助指南", AssertState::pass()),
         ReplCommand::new(
@@ -146,6 +146,12 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 43]> = LazyLock::new(|| {
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
+            ".edit agent",
+            "Modify agent definition (index.yaml)",
+            "修改智能体定义文件 (index.yaml)",
+            AssertState::True(StateFlags::AGENT),
+        ),
+        ReplCommand::new(
             ".edit agent-config",
             "Modify agent configuration file",
             "修改智能体配置文件",
@@ -200,6 +206,12 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 43]> = LazyLock::new(|| {
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
         ),
         ReplCommand::new(".macro", "Execute a macro", "执行宏命令", AssertState::pass()),
+        ReplCommand::new(
+            ".info macro",
+            "Inspect a saved macro's usage & steps",
+            "查看指定宏的参数用法与执行步骤",
+            AssertState::pass(),
+        ),
         ReplCommand::new(
             ".tools",
             "Inspect, create, edit, test, or toggle AI tools (function calling)",
@@ -526,26 +538,37 @@ pub async fn run_repl_command(
             ".guide" => {
                 crate::config::print_guide(args)?;
             }
-            ".info" => match args {
-                Some("role") => {
+            ".info" => match split_first_arg(args) {
+                Some(("role", None)) => {
                     let info = config.read().role_info()?;
                     print!("{info}");
                 }
-                Some("session") => {
+                Some(("session", None)) => {
                     let info = config.read().session_info()?;
                     print!("{info}");
                 }
-                Some("rag") => {
+                Some(("rag", None)) => {
                     let info = config.read().rag_info()?;
                     print!("{info}");
                 }
-                Some("agent") => {
+                Some(("agent", None)) => {
                     let info = config.read().agent_info()?;
                     print!("{info}");
                 }
-                Some("tools") => {
+                Some(("tools", None)) => {
+                    let _ = config.write().reload_functions();
                     let info = config.read().tools_info();
                     println!("{info}");
+                }
+                Some(("macro", name_opt)) => {
+                    let target = match name_opt {
+                        Some(n) if !n.trim().is_empty() => Some(n.trim().to_string()),
+                        _ => config.read().pick_item("macro", None)?,
+                    };
+                    if let Some(name) = target {
+                        let info = Config::macro_info(&name)?;
+                        println!("{info}");
+                    }
                 }
                 Some(_) => unknown_command()?,
                 None => {
@@ -755,6 +778,9 @@ pub async fn run_repl_command(
                     Some("rag-docs") => {
                         Config::edit_rag_docs(config, abort_signal.clone()).await?;
                     }
+                    Some("agent") => {
+                        config.write().edit_agent_definition()?;
+                    }
                     Some("agent-config") => {
                         config.write().edit_agent_config()?;
                     }
@@ -762,8 +788,8 @@ pub async fn run_repl_command(
                         println!(
                             "{}",
                             tr(
-                                "Usage: .edit <config|role|session|rag-docs|agent-config>",
-                                "用法：.edit <config|role|session|rag-docs|agent-config>"
+                                "Usage: .edit <config|role|session|rag-docs|agent|agent-config>",
+                                "用法：.edit <config|role|session|rag-docs|agent|agent-config>"
                             )
                         )
                     }
@@ -837,6 +863,7 @@ pub async fn run_repl_command(
             },
             ".tools" => match split_first_arg(args) {
                 Some(("info" | "list", _)) => {
+                    let _ = config.write().reload_functions();
                     println!("{}", config.read().tools_info());
                 }
                 Some(("add", name)) => {
@@ -844,6 +871,14 @@ pub async fn run_repl_command(
                 }
                 Some(("update" | "edit", name)) => {
                     Config::update_tool(config, name)?;
+                }
+                Some(("inspect", name)) => {
+                    Config::inspect_tool(config, name)?;
+                }
+                Some(("dump", _)) => {
+                    let _ = config.write().reload_functions();
+                    let out = config.read().dump_tools_json()?;
+                    println!("{out}");
                 }
                 Some(("test", name)) => {
                     Config::test_tool(config, name, abort_signal.clone()).await?;
@@ -862,6 +897,7 @@ pub async fn run_repl_command(
                     let spec = args.unwrap_or_default().trim();
                     {
                         let mut cfg = config.write();
+                        let _ = cfg.reload_functions();
                         cfg.function_calling = true;
                         cfg.set_use_tools(Some(spec.to_string()));
                     }

@@ -482,8 +482,8 @@ pub const CONFIG_SPECS: &[ConfigSpec] = &[
         group: ConfigGroup::Tools,
         kind: ConfigValueKind::Usize,
         nullable: false,
-        desc_en: "Max concurrent tool calls when model returns multiple calls (default: 4)",
-        desc_zh: "模型单次返回多个工具调用时的最大并发数（默认 4）",
+        desc_en: "Max concurrent tool calls per turn (default: 1 for safe side-effect ordering)",
+        desc_zh: "模型单次返回多个工具调用时的最大并发数（默认 1，保证副作用顺序与输出不交错）",
         runtime_supported: true,
         rebuild_editor: false,
     },
@@ -2266,6 +2266,9 @@ fn validate_and_apply_runtime(
         }
         "function_calling" => {
             let b = parse_strict_bool(val)?;
+            if b {
+                let _ = config.write().ensure_functions_loaded();
+            }
             if b && config.read().working_mode.is_repl() && config.read().functions.is_empty() {
                 bail!(
                     "{}",
@@ -2383,7 +2386,7 @@ fn default_reset_value_str(spec: &ConfigSpec) -> &'static str {
         "rag_min_score" => "0.0",
         "max_tool_rounds" => "8",
         "tool_timeout" => "60",
-        "tool_concurrency" => "4",
+        "tool_concurrency" => "1",
         "retry_limit" => "2",
         _ => "null",
     }

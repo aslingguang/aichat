@@ -1247,17 +1247,16 @@ impl Config {
         Ok(())
     }
 
-    pub fn update_agent_config(config: &GlobalConfig, agent_arg: Option<&str>) -> Result<()> {
+    pub fn update_agent(config: &GlobalConfig, agent_arg: Option<&str>) -> Result<()> {
         if !*IS_STDOUT_TERMINAL {
             bail!(
                 "{}",
                 tr(
-                    "Updating agent config interactively requires a terminal (TTY).",
-                    "交互式编辑智能体配置需要终端 (TTY)。"
+                    "Updating an agent interactively requires a terminal (TTY).",
+                    "交互式编辑智能体需要终端 (TTY)。"
                 )
             );
         }
-        let cfg = config.read();
         let agents = list_agents();
         if agents.is_empty() {
             bail!("{}", tr("No agents installed.", "未找到已安装的智能体。"));
@@ -1270,7 +1269,297 @@ impl Config {
                 }
                 name.to_string()
             }
-            None => match cfg.pick_item("agent", None)? {
+            None => match config.read().pick_item("agent", None)? {
+                Some(name) => name,
+                None => return Ok(()),
+            },
+        };
+
+        let opt_def_wizard = tr(
+            "Edit agent definition interactively (description, instructions, variables, starters, docs)",
+            "向导式编辑智能体定义 (index.yaml：描述 / 指令 / 变量 / 开场白 / 文档)",
+        );
+        let opt_def_editor = tr(
+            "Edit agent definition (index.yaml) in external editor",
+            "用外部编辑器编辑智能体定义 (index.yaml)",
+        );
+        let opt_cfg = tr(
+            "Edit agent runtime config (config.yaml: model, tools, prelude, variables)",
+            "编辑智能体运行配置 (config.yaml：模型 / 工具 / 默认会话 / 变量)",
+        );
+        let choice = localized_select(
+            &format!(
+                "{} '{agent_name}':",
+                tr("How to update agent", "如何修改智能体")
+            ),
+            vec![opt_def_wizard, opt_def_editor, opt_cfg],
+        )
+        .prompt()?;
+
+        if choice == opt_cfg {
+            return Self::update_agent_config(config, Some(&agent_name));
+        }
+
+        let index_path = Self::agent_functions_dir(&agent_name).join("index.yaml");
+        if choice == opt_def_editor {
+            let editor = config.read().editor()?;
+            loop {
+                edit_file(&editor, &index_path)?;
+                match AgentDefinition::load(&index_path) {
+                    Ok(_) => break,
+                    Err(err) => {
+                        println!(
+                            "{}",
+                            warning_text(&format!(
+                                "⚠ {}: {err:#}",
+                                tr("Invalid index.yaml syntax", "index.yaml 语法解析失败")
+                            ))
+                        );
+                        if !localized_confirm(
+                            tr("Re-open editor to fix?", "是否重新打开编辑器修正？"),
+                            true,
+                        )
+                        .prompt()?
+                        {
+                            bail!("{}", tr("Canceled.", "已取消。"));
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut def = AgentDefinition::load(&index_path)?;
+            let new_desc = Text::new(tr(
+                "Short description (Enter to keep current):",
+                "一句话描述（直接回车保留当前）：",
+            ))
+            .with_default(&def.description)
+            .prompt()?
+            .trim()
+            .to_string();
+            def.description = new_desc;
+
+            let opt_keep_ins = tr(
+                "Keep current instructions unchanged",
+                "保持当前系统指令不变",
+            );
+            let opt_inline_ins = tr("Type new instructions inline", "直接行内输入新系统指令");
+            let opt_editor_ins = tr(
+                "Edit instructions in external editor",
+                "用外部编辑器修改系统指令",
+            );
+            let ins_mode = localized_select(
+                tr(
+                    "How to update agent instructions?",
+                    "如何修改智能体系统指令？",
+                ),
+                vec![opt_keep_ins, opt_inline_ins, opt_editor_ins],
+            )
+            .prompt()?;
+            if ins_mode == opt_inline_ins {
+                def.instructions = Text::new(tr("Agent instructions:", "输入智能体系统指令："))
+                    .with_default(&def.instructions)
+                    .with_validator(|s: &str| {
+                        if s.trim().is_empty() {
+                            Ok(Validation::Invalid(msg_required().into()))
+                        } else {
+                            Ok(Validation::Valid)
+                        }
+                    })
+                    .prompt()?
+                    .trim()
+                    .to_string();
+            } else if ins_mode == opt_editor_ins {
+                let editor = config.read().editor()?;
+                let tmp_guard =
+                    TempFileGuard::new(temp_file(&format!("-agent-{agent_name}-"), ".md"));
+                std::fs::write(tmp_guard.path(), &def.instructions)?;
+                edit_file(&editor, tmp_guard.path())?;
+                def.instructions = read_to_string(tmp_guard.path())?.trim().to_string();
+            }
+
+            if localized_confirm(
+                tr("Edit agent defined variables?", "是否编辑智能体变量定义？"),
+                false,
+            )
+            .prompt()?
+            {
+                loop {
+                    println!("\n[variables]");
+                    if def.variables.is_empty() {
+                        println!("  ({})", tr("empty", "空"));
+                    } else {
+                        for v in &def.variables {
+                            let def_str = v
+                                .default
+                                .as_deref()
+                                .map(|d| format!(" [default={d}]"))
+                                .unwrap_or_default();
+                            println!("  - {}: {}{def_str}", v.name, v.description);
+                        }
+                    }
+                    let opt_set = tr("+ Add or update variable", "+ 添加/修改变量");
+                    let opt_del = tr("- Remove variable", "- 删除变量");
+                    let opt_done = tr("✓ Finish variables", "✓ 完成变量编辑");
+                    let mut choices = vec![opt_set];
+                    if !def.variables.is_empty() {
+                        choices.push(opt_del);
+                    }
+                    choices.push(opt_done);
+                    let act =
+                        localized_select(tr("Variable action:", "选择操作："), choices).prompt()?;
+                    if act == opt_done {
+                        break;
+                    } else if act == opt_set {
+                        let vname = Text::new(tr("Variable name:", "变量名："))
+                            .prompt()?
+                            .trim()
+                            .to_string();
+                        if vname.is_empty() {
+                            continue;
+                        }
+                        let prev = def.variables.iter().find(|v| v.name == vname).cloned();
+                        let vdesc = Text::new(tr("Variable description:", "变量说明："))
+                            .with_default(
+                                prev.as_ref()
+                                    .map(|p| p.description.as_str())
+                                    .unwrap_or(&vname),
+                            )
+                            .prompt()?
+                            .trim()
+                            .to_string();
+                        let vdef_init = prev
+                            .as_ref()
+                            .and_then(|p| p.default.as_deref())
+                            .unwrap_or("");
+                        let vdef = Text::new(tr(
+                            "Default value (leave empty or '-' for required):",
+                            "默认值（留空或输入 '-' 表示启动时必填）：",
+                        ))
+                        .with_default(vdef_init)
+                        .prompt()?;
+                        let vt = vdef.trim();
+                        let default = if vt.is_empty() || vt == "-" {
+                            None
+                        } else {
+                            Some(vt.to_string())
+                        };
+                        let item = AgentVariable {
+                            name: vname.clone(),
+                            description: vdesc,
+                            default,
+                            value: String::new(),
+                        };
+                        if let Some(pos) = def.variables.iter().position(|v| v.name == vname) {
+                            def.variables[pos] = item;
+                        } else {
+                            def.variables.push(item);
+                        }
+                    } else if act == opt_del {
+                        let keys: Vec<String> =
+                            def.variables.iter().map(|v| v.name.clone()).collect();
+                        let picked = localized_select(
+                            tr("Select variable to remove:", "选择要删除的变量："),
+                            keys,
+                        )
+                        .prompt()?;
+                        def.variables.retain(|v| v.name != picked);
+                    }
+                }
+            }
+
+            if localized_confirm(
+                tr("Edit conversation starters?", "是否编辑预设开场白？"),
+                false,
+            )
+            .prompt()?
+            {
+                let cur_joined = def.conversation_starters.join("\n");
+                let editor = config.read().editor()?;
+                let tmp_guard =
+                    TempFileGuard::new(temp_file(&format!("-starters-{agent_name}-"), ".txt"));
+                std::fs::write(tmp_guard.path(), format!("{cur_joined}\n"))?;
+                edit_file(&editor, tmp_guard.path())?;
+                def.conversation_starters = read_to_string(tmp_guard.path())?
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+
+            if localized_confirm(
+                tr(
+                    "Edit attached agent documents (for built-in RAG)?",
+                    "是否编辑关联文档/网址列表（用于专属 RAG）？",
+                ),
+                false,
+            )
+            .prompt()?
+            {
+                let cur_docs = def.documents.join("; ");
+                let raw = Text::new(tr(
+                    "Document URLs or relative paths (separated by ';', '-' to clear):",
+                    "输入网址或智能体目录下相对路径（用 `;` 分隔，'-' 清空）：",
+                ))
+                .with_default(&cur_docs)
+                .prompt()?;
+                let rt = raw.trim();
+                if rt == "-" {
+                    def.documents.clear();
+                } else {
+                    def.documents = rt
+                        .split(';')
+                        .map(|v| v.trim().trim_matches('"').trim_matches('\''))
+                        .filter(|v| !v.is_empty())
+                        .map(String::from)
+                        .collect();
+                }
+            }
+
+            let yaml = serde_yaml::to_string(&def)?;
+            write_file_atomic(&index_path, yaml.as_bytes(), false)?;
+        }
+
+        // If currently running inside this agent in REPL, hot-reload definition
+        {
+            let mut cfg_w = config.write();
+            if let Some(agent) = cfg_w.agent.as_mut() {
+                if agent.name() == agent_name {
+                    let _ = agent.reload_definition();
+                }
+            }
+        }
+
+        println!(
+            "✓ {} '{agent_name}' -> '{}'.",
+            tr("Updated agent definition", "已更新智能体定义"),
+            index_path.display()
+        );
+        Ok(())
+    }
+
+    pub fn update_agent_config(config: &GlobalConfig, agent_arg: Option<&str>) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Updating agent config interactively requires a terminal (TTY).",
+                    "交互式编辑智能体配置需要终端 (TTY)。"
+                )
+            );
+        }
+        let agents = list_agents();
+        if agents.is_empty() {
+            bail!("{}", tr("No agents installed.", "未找到已安装的智能体。"));
+        }
+
+        let agent_name = match agent_arg {
+            Some(name) => {
+                if !agents.iter().any(|a| a == name) {
+                    bail!("{} '{name}'", tr("Agent not found:", "未找到智能体："));
+                }
+                name.to_string()
+            }
+            None => match config.read().pick_item("agent", None)? {
                 Some(name) => name,
                 None => return Ok(()),
             },
@@ -1294,13 +1583,13 @@ impl Config {
         let opt_keep = tr("Keep model unchanged", "保持模型不变");
         let opt_pick = tr("Pick model (fuzzy search)", "模糊选择模型");
         let opt_clear = tr("Clear model (inherit global)", "清空（继承全局默认）");
-        let model_action = Select::new(
+        let model_action = localized_select(
             &format!("{} [{}]:", tr("Agent model", "智能体模型"), cur_model),
             vec![opt_keep, opt_pick, opt_clear],
         )
         .prompt()?;
         if model_action == opt_pick {
-            if let Some(m) = cfg.pick_item("model", None)? {
+            if let Some(m) = config.read().pick_item("model", None)? {
                 agent_cfg.model_id = Some(m);
             }
         } else if model_action == opt_clear {
@@ -1328,20 +1617,62 @@ impl Config {
         .prompt()?;
         agent_cfg.top_p = parse_opt_f64_edit(top_p_in.trim(), agent_cfg.top_p)?;
 
-        let tools_cur = agent_cfg.use_tools.clone().unwrap_or_default();
-        let tools_in = Text::new(tr(
-            "use_tools (Enter to keep, '-' to clear):",
-            "use_tools（回车保留，'-' 清空）：",
-        ))
-        .with_default(&tools_cur)
+        // use_tools (global tools shared with agent): support interactive picker or manual edit
+        let cur_use_tools = agent_cfg.use_tools.as_deref().unwrap_or("null");
+        let opt_t_keep = tr("Keep use_tools unchanged", "保持全局工具配置不变");
+        let opt_t_pick = tr(
+            "Pick global tools/aliases interactively",
+            "交互勾选全局工具/别名",
+        );
+        let opt_t_manual = tr("Type use_tools manually", "手动输入 use_tools");
+        let opt_t_clear = tr("Clear use_tools", "清空 use_tools");
+        let tools_action = localized_select(
+            &format!(
+                "{} [{}]:",
+                tr("Global tools (use_tools)", "全局共享工具 (use_tools)"),
+                cur_use_tools
+            ),
+            vec![opt_t_keep, opt_t_pick, opt_t_manual, opt_t_clear],
+        )
         .prompt()?;
-        let t = tools_in.trim();
-        agent_cfg.use_tools = if t == "-" || t.eq_ignore_ascii_case("null") {
+        if tools_action == opt_t_pick {
+            if let Some(picked) = Self::pick_tools_interactive(config)? {
+                agent_cfg.use_tools = if picked == "null" { None } else { Some(picked) };
+            }
+        } else if tools_action == opt_t_manual {
+            let tools_cur = agent_cfg.use_tools.clone().unwrap_or_default();
+            let tools_in = Text::new(tr(
+                "use_tools (e.g. all, tool1,tool2; '-' to clear):",
+                "use_tools（如 all、tool1,tool2；'-' 清空）：",
+            ))
+            .with_default(&tools_cur)
+            .prompt()?;
+            let t = tools_in.trim();
+            agent_cfg.use_tools = if t == "-" || t.eq_ignore_ascii_case("null") {
+                None
+            } else if t.is_empty() {
+                agent_cfg.use_tools
+            } else {
+                Some(t.to_string())
+            };
+        } else if tools_action == opt_t_clear {
+            agent_cfg.use_tools = None;
+        }
+
+        let agent_tools_cur = agent_cfg.agent_tools.clone().unwrap_or_default();
+        let agent_tools_in = Text::new(tr(
+            "agent_tools filter (e.g. all, none, fn1,fn2; Enter to keep, '-' to clear):",
+            "agent_tools 专属工具过滤（如 all/none/fn1,fn2；回车保留，'-' 清空）：",
+        ))
+        .with_default(&agent_tools_cur)
+        .prompt()?;
+        let at = agent_tools_in.trim();
+        agent_cfg.agent_tools = if at == "-" || at.eq_ignore_ascii_case("null") {
             None
-        } else if t.is_empty() {
-            agent_cfg.use_tools
+        } else if at.is_empty() {
+            agent_cfg.agent_tools
         } else {
-            Some(t.to_string())
+            Some(at.to_string())
         };
 
         let prelude_cur = agent_cfg.agent_prelude.clone().unwrap_or_default();
@@ -1432,11 +1763,179 @@ impl Config {
         ensure_parent_exists(&config_path)?;
         let out_yaml = serde_yaml::to_string(&agent_cfg)?;
         std::fs::write(&config_path, out_yaml)?;
+
+        // Hot-reload if this agent is currently active
+        {
+            let mut cfg_w = config.write();
+            if let Some(mut agent) = cfg_w.agent.take() {
+                if agent.name() == agent_name {
+                    let _ = agent.reload_config(&cfg_w);
+                }
+                cfg_w.agent = Some(agent);
+            }
+        }
+
         println!(
             "✓ {} '{agent_name}' -> '{}'.",
             tr("Saved agent config", "已保存智能体配置"),
             config_path.display()
         );
+        Ok(())
+    }
+
+    pub async fn update_rag(
+        config: &GlobalConfig,
+        rag_arg: Option<&str>,
+        abort_signal: AbortSignal,
+    ) -> Result<()> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Updating a RAG interactively requires a terminal (TTY).",
+                    "交互式更新 RAG 需要终端 (TTY)。"
+                )
+            );
+        }
+        let rags = Self::list_rags();
+        if rags.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "No RAG knowledge bases found. Run `aichat-lg --add-rag` first.",
+                    "暂无已保存的 RAG 知识库，请先运行 `aichat-lg --add-rag`。"
+                )
+            );
+        }
+
+        let name = match rag_arg {
+            Some(n) => {
+                if !rags.iter().any(|r| r == n) {
+                    bail!("{} '{n}'", tr("RAG not found:", "未找到 RAG 知识库："));
+                }
+                n.to_string()
+            }
+            None => match config.read().pick_item("rag", None)? {
+                Some(n) => n,
+                None => return Ok(()),
+            },
+        };
+
+        let rag_path = config.read().rag_file_safe(&name)?;
+        let mut rag = Rag::load(config, &name, &rag_path)?;
+        let (cur_reranker, cur_top_k) = rag.get_config();
+        println!("{}", rag.summary_line());
+
+        let opt_docs = tr(
+            "Edit document paths (add/remove files, dirs, URLs)",
+            "编辑文档路径列表（增删文件 / 目录 / URL）",
+        );
+        let opt_rebuild = tr(
+            "Rebuild index to sync document changes",
+            "重建索引以同步文档内容变更",
+        );
+        let opt_rerank = tr(
+            "Change reranker model (or switch to RRF hybrid)",
+            "切换重排 (Reranker) 模型（或改用 RRF 混合融合）",
+        );
+        let opt_topk = tr(
+            "Change top_k (retrieved chunks count)",
+            "修改 top_k（每次检索片段数）",
+        );
+        let action = localized_select(
+            &format!(
+                "{} '{name}':",
+                tr("How to update RAG", "如何更新 RAG 知识库")
+            ),
+            vec![opt_docs, opt_rebuild, opt_rerank, opt_topk],
+        )
+        .prompt()?;
+
+        if action == opt_docs {
+            let document_paths = rag.document_paths().to_vec();
+            let temp_guard = TempFileGuard::new(temp_file(&format!("-rag-{name}"), ".txt"));
+            tokio::fs::write(temp_guard.path(), document_paths.join("\n"))
+                .await
+                .with_context(|| format!("Failed to write to '{}'", temp_guard.display()))?;
+            let editor = config.read().editor()?;
+            edit_file(&editor, temp_guard.path())?;
+            let content = tokio::fs::read_to_string(temp_guard.path()).await?;
+            let new_paths: Vec<String> = content
+                .lines()
+                .map(|l| l.trim().trim_matches('"').trim_matches('\''))
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect();
+            if new_paths.is_empty() || new_paths == document_paths {
+                println!(
+                    "✓ {}",
+                    tr("No document changes detected.", "未检测到文档变更。")
+                );
+                return Ok(());
+            }
+            rag.refresh_document_paths(&new_paths, false, config, abort_signal)
+                .await?;
+        } else if action == opt_rebuild {
+            let doc_paths = rag.document_paths().to_vec();
+            rag.refresh_document_paths(&doc_paths, true, config, abort_signal)
+                .await?;
+        } else if action == opt_rerank {
+            let rerankers = list_models(&config.read(), ModelType::Reranker);
+            let mut options = vec![tr(
+                "None — use Vector + BM25 RRF hybrid fusion",
+                "不使用（采用 向量 + BM25 RRF 混合融合）",
+            )
+            .to_string()];
+            for m in &rerankers {
+                options.push(m.id());
+            }
+            let cur_label = cur_reranker.as_deref().unwrap_or("None (RRF)");
+            let picked = localized_select(
+                &format!(
+                    "{} [{cur_label}]:",
+                    tr("Select reranker model", "选择重排模型")
+                ),
+                options.clone(),
+            )
+            .prompt()?;
+            let new_reranker = if picked == options[0] {
+                None
+            } else {
+                Some(picked)
+            };
+            rag.set_reranker_model(new_reranker, true)?;
+            println!(
+                "✓ {} '{name}'.",
+                tr("Updated RAG reranker for", "已更新 RAG 重排模型")
+            );
+        } else if action == opt_topk {
+            let raw = Text::new(tr(
+                "Set top_k (positive integer):",
+                "设置 top_k（正整数）：",
+            ))
+            .with_default(&cur_top_k.to_string())
+            .with_validator(|s: &str| match s.trim().parse::<usize>() {
+                Ok(v) if v > 0 => Ok(Validation::Valid),
+                _ => Ok(Validation::Invalid(
+                    tr("Must be an integer > 0", "必须为大于 0 的整数").into(),
+                )),
+            })
+            .prompt()?;
+            let new_top_k: usize = raw.trim().parse()?;
+            rag.set_top_k(new_top_k, true)?;
+            println!(
+                "✓ {} '{name}' -> top_k={new_top_k}.",
+                tr("Updated RAG", "已更新 RAG")
+            );
+        }
+
+        // Sync active RAG in memory if currently loaded
+        {
+            let mut cfg_w = config.write();
+            if cfg_w.rag.as_ref().map(|r| r.name()) == Some(name.as_str()) {
+                cfg_w.rag = Some(Arc::new(rag));
+            }
+        }
         Ok(())
     }
 
@@ -1974,7 +2473,30 @@ impl Config {
         }
         if choice == opt_edit {
             let editor = self.editor()?;
-            edit_file(&editor, &new_path)?;
+            loop {
+                edit_file(&editor, &new_path)?;
+                let content = read_to_string(&new_path)?;
+                match serde_yaml::from_str::<Macro>(&content) {
+                    Ok(_) => break,
+                    Err(err) => {
+                        println!(
+                            "{}",
+                            warning_text(&format!(
+                                "⚠ {}: {err}",
+                                tr("Invalid macro YAML syntax", "宏文件 YAML 语法校验失败")
+                            ))
+                        );
+                        if !localized_confirm(
+                            tr("Re-open editor to fix?", "是否重新打开编辑器修正？"),
+                            true,
+                        )
+                        .prompt()?
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         println!("✓ {} '{new_name}'.", tr("Updated macro", "已更新宏"));
