@@ -190,6 +190,10 @@ impl Model {
         self.data.no_stream
     }
 
+    pub fn supports_function_calling(&self) -> bool {
+        self.data.supports_function_calling
+    }
+
     pub fn no_system_message(&self) -> bool {
         self.data.no_system_message
     }

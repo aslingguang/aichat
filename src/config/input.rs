@@ -89,7 +89,7 @@ impl Input {
                 }
             }
             if last_reply.is_none() && documents.is_empty() && medias.is_empty() {
-                bail!("No last reply found");
+                bail!("{}", tr("No last reply found", "未找到上一条回复内容"));
             }
         }
         let documents_len = documents.len();
@@ -130,7 +130,7 @@ impl Input {
     ) -> Result<Self> {
         abortable_run_with_spinner(
             Input::from_files(config, raw_text, paths, role),
-            "Loading files",
+            tr("Loading files", "正在加载文件"),
             abort_signal,
         )
         .await

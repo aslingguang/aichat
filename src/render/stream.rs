@@ -1,5 +1,6 @@
 use super::{MarkdownRender, SseEvent};
 
+use crate::i18n::tr;
 use crate::utils::{poll_abort_signal, spawn_spinner, AbortSignal};
 
 use anyhow::Result;
@@ -14,17 +15,32 @@ use std::{
 use textwrap::core::display_width;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+struct RawModeGuard;
+
+impl RawModeGuard {
+    fn enter() -> Result<Self> {
+        enable_raw_mode()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
 pub async fn markdown_stream(
     rx: UnboundedReceiver<SseEvent>,
     render: &mut MarkdownRender,
     abort_signal: &AbortSignal,
 ) -> Result<()> {
-    enable_raw_mode()?;
+    let _raw_guard = RawModeGuard::enter()?;
     let mut stdout = io::stdout();
 
     let ret = markdown_stream_inner(rx, render, abort_signal, &mut stdout).await;
 
-    disable_raw_mode()?;
+    drop(_raw_guard);
 
     if ret.is_err() {
         println!();
@@ -36,26 +52,29 @@ pub async fn raw_stream(
     mut rx: UnboundedReceiver<SseEvent>,
     abort_signal: &AbortSignal,
 ) -> Result<()> {
-    let mut spinner = Some(spawn_spinner("Generating"));
+    let mut spinner = Some(spawn_spinner(tr("Generating", "正在生成")));
 
     loop {
         if abort_signal.aborted() {
             break;
         }
-        if let Some(evt) = rx.recv().await {
-            if let Some(spinner) = spinner.take() {
-                spinner.stop();
-            }
+        match rx.recv().await {
+            Some(evt) => {
+                if let Some(spinner) = spinner.take() {
+                    spinner.stop();
+                }
 
-            match evt {
-                SseEvent::Text(text) => {
-                    print!("{text}");
-                    stdout().flush()?;
-                }
-                SseEvent::Done => {
-                    break;
+                match evt {
+                    SseEvent::Text(text) => {
+                        print!("{text}");
+                        stdout().flush()?;
+                    }
+                    SseEvent::Done => {
+                        break;
+                    }
                 }
             }
+            None => break,
         }
     }
     if let Some(spinner) = spinner.take() {
@@ -73,9 +92,9 @@ async fn markdown_stream_inner(
     let mut buffer = String::new();
     let mut buffer_rows = 1;
 
-    let columns = terminal::size()?.0;
+    let mut columns = terminal::size().map(|(c, _)| c).unwrap_or(80).max(1);
 
-    let mut spinner = Some(spawn_spinner("Generating"));
+    let mut spinner = Some(spawn_spinner(tr("Generating", "正在生成")));
 
     'outer: loop {
         if abort_signal.aborted() {
@@ -88,6 +107,11 @@ async fn markdown_stream_inner(
 
             match reply_event {
                 SseEvent::Text(mut text) => {
+                    if let Ok((c, _)) = terminal::size() {
+                        if c > 0 {
+                            columns = c;
+                        }
+                    }
                     // tab width hacking
                     text = text.replace('\t', "    ");
 
@@ -167,10 +191,10 @@ async fn gather_events(rx: &mut UnboundedReceiver<SseEvent>) -> Vec<SseEvent> {
     let mut done = false;
     tokio::select! {
         _ = async {
-            while let Some(reply_event) = rx.recv().await {
-                match reply_event {
-                    SseEvent::Text(v) => texts.push(v),
-                    SseEvent::Done => {
+            loop {
+                match rx.recv().await {
+                    Some(SseEvent::Text(v)) => texts.push(v),
+                    Some(SseEvent::Done) | None => {
                         done = true;
                         break;
                     }
@@ -190,13 +214,14 @@ async fn gather_events(rx: &mut UnboundedReceiver<SseEvent>) -> Vec<SseEvent> {
 }
 
 fn print_block(writer: &mut Stdout, text: &str, columns: u16) -> Result<u16> {
+    let cols = columns.max(1);
     let mut num = 0;
     for line in text.split('\n') {
         queue!(
             writer,
             style::Print(line),
             style::Print("\n"),
-            cursor::MoveLeft(columns),
+            cursor::MoveLeft(cols),
         )?;
         num += 1;
     }
@@ -212,6 +237,30 @@ fn split_line_tail(text: &str) -> (&str, &str) {
 }
 
 fn need_rows(text: &str, columns: u16) -> u16 {
+    let cols = columns.max(1);
     let buffer_width = display_width(text).max(1) as u16;
-    buffer_width.div_ceil(columns)
+    buffer_width.div_ceil(cols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn test_need_rows_zero_columns_does_not_panic() {
+        assert_eq!(need_rows("hello", 0), 5);
+        assert_eq!(need_rows("", 0), 1);
+    }
+
+    #[tokio::test]
+    async fn test_gather_events_emits_done_when_sender_dropped() {
+        let (tx, mut rx) = unbounded_channel::<SseEvent>();
+        tx.send(SseEvent::Text("hi".into())).unwrap();
+        drop(tx);
+        let events = gather_events(&mut rx).await;
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], SseEvent::Text(t) if t == "hi"));
+        assert!(matches!(&events[1], SseEvent::Done));
+    }
 }

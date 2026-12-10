@@ -2,8 +2,11 @@ use crate::config::Config;
 use crate::utils::get_env_name;
 
 use anyhow::{bail, Result};
+use inquire::ui::{RenderConfig, Styled};
+use inquire::{Confirm, MultiSelect, Select};
 use std::env;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -12,6 +15,7 @@ pub enum Lang {
 }
 
 static CURRENT_LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
+static CLI_LANG_OVERRIDE: AtomicBool = AtomicBool::new(false);
 
 pub fn current_lang() -> Lang {
     match CURRENT_LANG.load(Ordering::Relaxed) {
@@ -20,8 +24,25 @@ pub fn current_lang() -> Lang {
     }
 }
 
+pub fn is_zh() -> bool {
+    current_lang() == Lang::Zh
+}
+
+pub fn has_cli_lang_override() -> bool {
+    CLI_LANG_OVERRIDE.load(Ordering::Relaxed)
+}
+
 pub fn set_lang(lang: Lang) {
     CURRENT_LANG.store(lang as u8, Ordering::Relaxed);
+    sync_inquire_locale(lang);
+}
+
+fn sync_inquire_locale(lang: Lang) {
+    let mut cfg = RenderConfig::default();
+    if lang == Lang::Zh {
+        cfg.canceled_prompt_indicator = Styled::new("<已取消>");
+    }
+    inquire::set_global_render_config(cfg);
 }
 
 pub fn tr(en: &'static str, zh: &'static str) -> &'static str {
@@ -29,6 +50,90 @@ pub fn tr(en: &'static str, zh: &'static str) -> &'static str {
         Lang::En => en,
         Lang::Zh => zh,
     }
+}
+
+pub fn msg_required() -> &'static str {
+    tr("This field is required", "此项为必填")
+}
+
+pub fn msg_must_be_int() -> &'static str {
+    tr("Must be an integer", "请输入整数")
+}
+
+pub fn select_help() -> &'static str {
+    tr(
+        "↑↓ to move, Enter to select, type to filter",
+        "↑↓ 移动，回车确认，输入关键词筛选",
+    )
+}
+
+pub fn multiselect_help() -> &'static str {
+    tr(
+        "↑↓ to move, Space to toggle, → all, ← none, Enter to confirm",
+        "↑↓ 移动，空格勾选，→ 全选，← 全不选，回车确认",
+    )
+}
+
+pub fn confirm_help(default: bool) -> &'static str {
+    if default {
+        tr(
+            "[default: Yes] Type y/n, or press Enter for Yes",
+            "[默认：是 (Y)] 输入 y(是) / n(否)，直接回车采用【是】",
+        )
+    } else {
+        tr(
+            "[default: No] Type y/n, or press Enter for No",
+            "[默认：否 (N)] 输入 y(是) / n(否)，直接回车采用【否】",
+        )
+    }
+}
+
+pub fn confirm_error() -> &'static str {
+    tr("Please type 'y' or 'n'", "请输入 y（是）或 n（否）")
+}
+
+pub fn localized_select<'a, T: Display>(message: &'a str, options: Vec<T>) -> Select<'a, T> {
+    Select::new(message, options).with_help_message(select_help())
+}
+
+pub fn localized_multiselect<'a, T: Display>(
+    message: &'a str,
+    options: Vec<T>,
+) -> MultiSelect<'a, T> {
+    MultiSelect::new(message, options).with_help_message(multiselect_help())
+}
+
+pub fn localized_confirm<'a>(message: &'a str, default: bool) -> Confirm<'a> {
+    Confirm::new(message)
+        .with_default(default)
+        .with_default_value_formatter(&|ans| {
+            if is_zh() {
+                if ans {
+                    "默认: 是 / Y/n".to_string()
+                } else {
+                    "默认: 否 / y/N".to_string()
+                }
+            } else if ans {
+                "default: Yes / Y/n".to_string()
+            } else {
+                "default: No / y/N".to_string()
+            }
+        })
+        .with_formatter(&|ans| {
+            if is_zh() {
+                if ans {
+                    "是 (Yes)".to_string()
+                } else {
+                    "否 (No)".to_string()
+                }
+            } else if ans {
+                "Yes".to_string()
+            } else {
+                "No".to_string()
+            }
+        })
+        .with_help_message(confirm_help(default))
+        .with_error_message(confirm_error())
 }
 
 pub fn detect_system_lang() -> Lang {
@@ -73,6 +178,7 @@ pub fn resolve_lang_value(value: &str) -> Result<Lang> {
 pub fn init_startup_lang() {
     if let Some(cli_lang) = extract_cli_language_arg(env::args().skip(1)) {
         if let Ok(lang) = resolve_lang_value(&cli_lang) {
+            CLI_LANG_OVERRIDE.store(true, Ordering::Relaxed);
             set_lang(lang);
             return;
         }

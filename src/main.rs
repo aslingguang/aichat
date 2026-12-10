@@ -21,9 +21,10 @@ use crate::client::{
 };
 use crate::config::{
     ensure_parent_exists, list_agents, load_env_file, macro_execute, Config, GlobalConfig, Input,
-    WorkingMode, CODE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE, TEMP_SESSION_NAME,
+    WorkingMode, CODE_ROLE, EXPLAIN_SHELL_ROLE, PICK_ACTION_NEW, PICK_ACTION_TEMP, SHELL_ROLE,
+    TEMP_SESSION_NAME,
 };
-use crate::i18n::{resolve_lang_value, set_lang, tr};
+use crate::i18n::{localized_confirm, resolve_lang_value, set_lang, tr};
 use crate::render::render_error;
 use crate::repl::Repl;
 use crate::utils::*;
@@ -34,8 +35,72 @@ use parking_lot::RwLock;
 use simplelog::{format_description, ConfigBuilder, LevelFilter, SimpleLogger, WriteLogger};
 use std::{env, process, sync::Arc};
 
+#[cfg(windows)]
+extern "system" {
+    fn GetConsoleOutputCP() -> u32;
+    fn SetConsoleOutputCP(code_page_id: u32) -> i32;
+    fn GetConsoleCP() -> u32;
+    fn SetConsoleCP(code_page_id: u32) -> i32;
+}
+
+/// Ensures Windows console uses UTF-8 (CP 65001) during interactive sessions so
+/// CJK input/rendering and cursor positioning in Reedline & Inquire stay aligned.
+struct ConsoleUtf8Guard {
+    #[cfg(windows)]
+    prev_out_cp: u32,
+    #[cfg(windows)]
+    prev_in_cp: u32,
+}
+
+impl ConsoleUtf8Guard {
+    fn enter() -> Self {
+        #[cfg(windows)]
+        {
+            if *IS_STDOUT_TERMINAL {
+                unsafe {
+                    let out_cp = GetConsoleOutputCP();
+                    let in_cp = GetConsoleCP();
+                    if out_cp != 65001 {
+                        SetConsoleOutputCP(65001);
+                    }
+                    if in_cp != 65001 {
+                        SetConsoleCP(65001);
+                    }
+                    return Self {
+                        prev_out_cp: out_cp,
+                        prev_in_cp: in_cp,
+                    };
+                }
+            }
+            Self {
+                prev_out_cp: 0,
+                prev_in_cp: 0,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for ConsoleUtf8Guard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if self.prev_out_cp != 0 && self.prev_out_cp != 65001 {
+                SetConsoleOutputCP(self.prev_out_cp);
+            }
+            if self.prev_in_cp != 0 && self.prev_in_cp != 65001 {
+                SetConsoleCP(self.prev_in_cp);
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _utf8_guard = ConsoleUtf8Guard::enter();
     load_env_file()?;
     i18n::init_startup_lang();
     let cli = Cli::parse_localized();
@@ -105,8 +170,15 @@ async fn main() -> Result<()> {
         || cli.add_role.is_some()
         || cli.update_role.is_some()
         || cli.delete_role.is_some()
+        || cli.add_agent.is_some()
         || cli.update_agent_config.is_some()
+        || cli.delete_agent.is_some()
         || cli.delete_agent_data.is_some()
+        || cli.add_tool.is_some()
+        || cli.update_tool.is_some()
+        || cli.test_tool.is_some()
+        || cli.delete_tool.is_some()
+        || cli.add_rag.is_some()
         || cli.delete_rag.is_some()
         || cli.add_macro.is_some()
         || cli.update_macro.is_some()
@@ -118,6 +190,7 @@ async fn main() -> Result<()> {
         || cli.list_models
         || cli.list_roles
         || cli.list_agents
+        || cli.list_tools
         || cli.list_rags
         || cli.list_macros
         || cli.list_sessions;
@@ -258,12 +331,41 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         Config::delete_role(role_arg.as_deref())?;
         handled_management_cmd = true;
     }
+    if let Some(agent_arg) = &cli.add_agent {
+        let _ = config.read().add_agent(agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
     if let Some(agent_arg) = &cli.update_agent_config {
         Config::update_agent_config(&config, agent_arg.as_deref())?;
         handled_management_cmd = true;
     }
+    if let Some(agent_arg) = &cli.delete_agent {
+        Config::delete_agent(agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
     if let Some(agent_arg) = &cli.delete_agent_data {
         Config::delete_agent_data(agent_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(tool_arg) = &cli.add_tool {
+        let _ = Config::add_tool(&config, tool_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(tool_arg) = &cli.update_tool {
+        Config::update_tool(&config, tool_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(tool_arg) = &cli.test_tool {
+        Config::test_tool(&config, tool_arg.as_deref(), abort_signal.clone()).await?;
+        handled_management_cmd = true;
+    }
+    if let Some(tool_arg) = &cli.delete_tool {
+        Config::delete_tool(&config, tool_arg.as_deref())?;
+        handled_management_cmd = true;
+    }
+    if let Some(rag_arg) = &cli.add_rag {
+        let _ =
+            Config::add_rag(&config, rag_arg.as_deref(), &cli.file, abort_signal.clone()).await?;
         handled_management_cmd = true;
     }
     if let Some(rag_arg) = &cli.delete_rag {
@@ -288,6 +390,7 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         && !cli.list_roles
         && !cli.list_sessions
         && !cli.list_agents
+        && !cli.list_tools
         && !cli.list_rags
         && !cli.list_macros
         && !cli.info
@@ -314,6 +417,11 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     if cli.list_agents {
         let agents = list_agents().join("\n");
         println!("{agents}");
+        return Ok(());
+    }
+    if cli.list_tools {
+        let tools = config.read().list_tool_names().join("\n");
+        println!("{tools}");
         return Ok(());
     }
     if cli.list_rags {
@@ -373,20 +481,55 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         }
     }
     if let Some(None) = &cli.agent {
-        match config.read().pick_item("agent", None)? {
+        let picked = config.read().pick_agent_or_action()?;
+        match picked {
+            Some(v) if v == PICK_ACTION_NEW => {
+                let created = config.read().add_agent(None)?;
+                cli.agent = Some(Some(created));
+            }
             Some(v) => cli.agent = Some(Some(v)),
             None => return Ok(()),
         }
     }
     if let Some(None) = &cli.rag {
-        match config.read().pick_item("rag", None)? {
+        let picked = config.read().pick_rag_or_action()?;
+        match picked {
+            Some(v) if v == PICK_ACTION_TEMP => {
+                Config::use_rag(&config, None, abort_signal.clone()).await?;
+                cli.rag = None;
+            }
+            Some(v) if v == PICK_ACTION_NEW => {
+                let _ = Config::add_rag(&config, None, &cli.file, abort_signal.clone()).await?;
+                cli.rag = None;
+            }
             Some(v) => cli.rag = Some(Some(v)),
             None => return Ok(()),
         }
     }
     if let Some(None) = &cli.macro_name {
-        match config.read().pick_item("macro", None)? {
+        let picked = config.read().pick_macro_or_action()?;
+        match picked {
+            Some(v) if v == PICK_ACTION_NEW => {
+                let created = config.read().add_macro_returning_name(None)?;
+                let run_now = localized_confirm(
+                    tr("Run this macro now?", "是否立即运行刚才创建的宏？"),
+                    true,
+                )
+                .prompt()?;
+                if run_now {
+                    cli.macro_name = Some(Some(created));
+                } else {
+                    return Ok(());
+                }
+            }
             Some(v) => cli.macro_name = Some(Some(v)),
+            None => return Ok(()),
+        }
+    }
+
+    if let Some(None) = &cli.use_tools {
+        match Config::pick_tools_interactive(&config)? {
+            Some(v) => cli.use_tools = Some(Some(v)),
             None => return Ok(()),
         }
     }
@@ -428,11 +571,37 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
                 .use_session(session.as_ref().map(|v| v.as_str()))?;
         }
         if let Some(Some(rag)) = &cli.rag {
-            Config::use_rag(&config, Some(rag), abort_signal.clone()).await?;
+            if cli.init_rag {
+                Config::init_rag_noninteractive(&config, rag, &cli.file, abort_signal.clone())
+                    .await?;
+                if text.is_none() {
+                    return Ok(());
+                }
+            } else {
+                Config::use_rag(&config, Some(rag), abort_signal.clone()).await?;
+            }
+        } else if cli.init_rag {
+            bail!(
+                "{}",
+                tr(
+                    "`--init-rag` requires `--rag <NAME>` and at least one `--file <PATH>`.",
+                    "`--init-rag` 需要同时指定 `--rag <名称>` 与至少一个 `--file <路径>`。"
+                )
+            );
         }
     }
     if let Some(Some(model_id)) = &cli.model {
         config.write().set_model(model_id)?;
+    }
+    if let Some(Some(tools_spec)) = &cli.use_tools {
+        let trimmed = tools_spec.trim();
+        let mut cfg = config.write();
+        if trimmed.eq_ignore_ascii_case("null") || trimmed.eq_ignore_ascii_case("none") {
+            cfg.set_use_tools(None);
+        } else {
+            cfg.function_calling = true;
+            cfg.set_use_tools(Some(trimmed.to_string()));
+        }
     }
     if cli.no_stream {
         config.write().stream = false;
@@ -449,7 +618,7 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         return Ok(());
     }
     if let Some(addr) = cli.serve {
-        return serve::run(config, addr).await;
+        return serve::run(config, addr, cli.serve_api_key).await;
     }
     let is_repl = config.read().working_mode.is_repl();
     if cli.rebuild_rag {
@@ -472,7 +641,9 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         false => {
             let mut input = create_input(&config, text, &cli.file, abort_signal.clone()).await?;
             input.use_embeddings(abort_signal.clone()).await?;
-            start_directive(&config, input, cli.code, abort_signal).await
+            let res = start_directive(&config, input, cli.code, abort_signal, 0).await;
+            let _ = config.write().exit_session();
+            res
         }
         true => {
             if !*IS_STDOUT_TERMINAL {
@@ -495,6 +666,7 @@ async fn start_directive(
     input: Input,
     code_mode: bool,
     abort_signal: AbortSignal,
+    tool_round: usize,
 ) -> Result<()> {
     let client = input.create_client()?;
     let extract_code = !*IS_STDOUT_TERMINAL && code_mode;
@@ -516,16 +688,30 @@ async fn start_directive(
         .after_chat_completion(&input, &output, &tool_results)?;
 
     if !tool_results.is_empty() {
+        let max_rounds = config.read().max_tool_rounds;
+        if max_rounds > 0 && tool_round + 1 >= max_rounds {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {}",
+                    tr(
+                        "Reached max_tool_rounds limit; stopping further tool calls.",
+                        "已达到最大工具调用轮数上限 (max_tool_rounds)，停止继续调用工具。"
+                    )
+                ))
+            );
+            return Ok(());
+        }
         start_directive(
             config,
             input.merge_tool_results(output, tool_results),
             code_mode,
             abort_signal,
+            tool_round + 1,
         )
         .await?;
     }
 
-    config.write().exit_session()?;
     Ok(())
 }
 
@@ -557,12 +743,23 @@ async fn shell_execute(
         return Ok(());
     }
     if *IS_STDOUT_TERMINAL {
-        let options = ["execute", "revise", "describe", "copy", "quit"];
+        let options = [
+            ('e', tr("execute", "e执行")),
+            ('r', tr("revise", "r修改")),
+            ('d', tr("describe", "d解释")),
+            ('c', tr("copy", "c复制")),
+            ('q', tr("quit", "q退出")),
+        ];
         let command = color_text(eval_str.trim(), nu_ansi_term::Color::Rgb(255, 165, 0));
         let first_letter_color = nu_ansi_term::Color::Cyan;
         let prompt_text = options
             .iter()
-            .map(|v| format!("{}{}", color_text(&v[0..1], first_letter_color), &v[1..]))
+            .map(|(_, label)| {
+                let mut chars = label.chars();
+                let first = chars.next().map(|c| c.to_string()).unwrap_or_default();
+                let rest: String = chars.collect();
+                format!("{}{}", color_text(&first, first_letter_color), rest)
+            })
             .collect::<Vec<String>>()
             .join(&dimmed_text(" | "));
         loop {

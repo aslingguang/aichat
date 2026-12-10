@@ -281,6 +281,12 @@ async fn chat_completions_streaming(
                                 ))?;
                             }
                         }
+                        "metadata" => {
+                            handler.set_usage(
+                                data["usage"]["inputTokens"].as_u64(),
+                                data["usage"]["outputTokens"].as_u64(),
+                            );
+                        }
                         _ => {}
                     }
                 }

@@ -13,7 +13,7 @@ module completions {
   }
 
   def "nu-complete aichat-lg guide" [] {
-    [ "quickstart" "providers" "config" "repl" "workflows" "all" ]
+    [ "quickstart" "providers" "config" "repl" "rag" "agent" "macro" "tools" "workflows" "all" ]
   }
 
   def "nu-complete aichat-lg model" [] {
@@ -42,6 +42,12 @@ module completions {
 
   def "nu-complete aichat-lg agent" [] {
     ^aichat-lg --list-agents
+    | lines
+    | parse "{value}"
+  }
+
+  def "nu-complete aichat-lg tool" [] {
+    ^aichat-lg --list-tools
     | lines
     | parse "{value}"
   }
@@ -90,12 +96,24 @@ module completions {
     --list-roles                                                 # List all roles
     # Agent options
     --agent(-a): string@"nu-complete aichat-lg agent"            # Start an agent
+    --add-agent: string                                          # Create a new agent via interactive wizard
     --agent-variable                                             # Set agent variables
     --update-agent-config: string@"nu-complete aichat-lg agent"  # Update agent config.yaml
+    --delete-agent: string@"nu-complete aichat-lg agent"         # Delete agent definition(s)
     --delete-agent-data: string@"nu-complete aichat-lg agent"    # Delete agent data
     --list-agents                                                # List all agents
+    # Tool options
+    --use-tools: string@"nu-complete aichat-lg tool"             # Enable tool(s) or aliases for this run
+    --tools: string@"nu-complete aichat-lg tool"                 # Alias for --use-tools
+    --add-tool: string                                           # Generate functions.json entry & single executable skeleton
+    --update-tool: string@"nu-complete aichat-lg tool"           # Edit tool script/description/functions.json or regenerate skeleton
+    --test-tool: string@"nu-complete aichat-lg tool"             # Test a declared tool locally
+    --delete-tool: string@"nu-complete aichat-lg tool"           # Delete declared tool(s)
+    --list-tools                                                 # List all declared tools
     # RAG options
     --rag: string@"nu-complete aichat-lg rag"                    # Start a RAG
+    --add-rag: string                                            # Create a new RAG knowledge base via interactive wizard
+    --init-rag                                                   # Non-interactively initialize a RAG index from --file paths
     --rebuild-rag                                                # Rebuild the RAG to sync document changes
     --delete-rag: string@"nu-complete aichat-lg rag"             # Delete RAG(s)
     --list-rags                                                  # List all RAGs
@@ -120,6 +138,7 @@ module completions {
     --dry-run                                                    # Display the message without sending it
     --info                                                       # Display information
     --serve: string                                              # Serve the LLM API and WebAPP
+    --serve-api-key: string                                      # Bearer API key required for --serve /v1/* endpoints
     ...text: string                                              # Input text
     --help(-h)                                                   # Print help
     --version(-V)                                                # Print version

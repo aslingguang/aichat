@@ -1,8 +1,116 @@
 use std::path::{Component, Path, PathBuf};
+use std::process;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexSet;
 use path_absolutize::Absolutize;
+
+/// RAII guard for a temporary file path; automatically removes the file on drop.
+#[derive(Debug)]
+pub struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn display(&self) -> std::path::Display<'_> {
+        self.0.display()
+    }
+}
+
+impl AsRef<Path> for TempFileGuard {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Atomically write bytes to `path` via a same-directory temp file and rename.
+pub fn write_file_atomic(path: &Path, content: &[u8], restrict_perms: bool) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create directory '{}'", parent.display()))?;
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("No parent directory for '{}'", path.display()))?;
+    let file_name = path.file_name().and_then(|v| v.to_str()).unwrap_or("file");
+    let temp_path = parent.join(format!(
+        ".{file_name}.tmp.{}.{}",
+        process::id(),
+        uuid::Uuid::new_v4()
+    ));
+
+    std::fs::write(&temp_path, content)
+        .with_context(|| format!("Failed to write temp file '{}'", temp_path.display()))?;
+
+    #[cfg(unix)]
+    if restrict_perms {
+        use std::os::unix::prelude::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o600);
+        let _ = std::fs::set_permissions(&temp_path, perms);
+    }
+    #[cfg(not(unix))]
+    let _ = restrict_perms;
+
+    if let Err(err) = std::fs::rename(&temp_path, path) {
+        if let Err(write_err) = std::fs::write(path, content) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(write_err).with_context(|| {
+                format!(
+                    "Failed to write file to '{}' (rename error: {err})",
+                    path.display()
+                )
+            });
+        }
+        let _ = std::fs::remove_file(&temp_path);
+    }
+
+    Ok(())
+}
+
+/// Safely join a user-supplied resource name (e.g., rag/role/macro/session name)
+/// under `base_dir` with `ext`, rejecting traversal (`..`), absolute paths, and
+/// unexpected path separators.
+pub fn safe_join_named_file(
+    base_dir: &Path,
+    name: &str,
+    ext: &str,
+    allow_single_subdir: bool,
+) -> Result<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+        bail!("Invalid resource name '{name}'");
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    let max_segments = if allow_single_subdir { 2 } else { 1 };
+    if segments.len() > max_segments {
+        bail!("Invalid resource name '{name}'");
+    }
+    for seg in &segments {
+        if seg.is_empty() || *seg == "." || *seg == ".." {
+            bail!("Invalid resource name '{name}'");
+        }
+    }
+    let rel = if segments.len() == 2 {
+        PathBuf::from(segments[0]).join(format!("{}{ext}", segments[1]))
+    } else {
+        PathBuf::from(format!("{}{ext}", segments[0]))
+    };
+    safe_join_path(base_dir, rel).ok_or_else(|| anyhow!("Invalid resource name '{name}'"))
+}
 
 pub fn safe_join_path<T1: AsRef<Path>, T2: AsRef<Path>>(
     base_path: T1,

@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     config::{Config, GlobalConfig, Input},
     function::{eval_tool_calls, FunctionDeclaration, ToolCall, ToolResult},
-    i18n::tr,
+    i18n::{localized_multiselect, localized_select, tr},
     render::render_stream,
     utils::*,
 };
@@ -11,14 +11,14 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use fancy_regex::Regex;
 use indexmap::IndexMap;
-use inquire::{
-    list_option::ListOption, required, validator::Validation, MultiSelect, Select, Text,
-};
+use inquire::{list_option::ListOption, required, validator::Validation, Text};
+use parking_lot::RwLock;
 use reqwest::{Client as ReqwestClient, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::unbounded_channel;
 
 const MODELS_YAML: &str = include_str!("../../models.yaml");
@@ -35,6 +35,63 @@ static EMBEDDING_MODEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static ESCAPE_SLASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?<!\\)/").unwrap());
 
+static PATCH_REGEX_CACHE: LazyLock<RwLock<HashMap<String, Option<Regex>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn get_cached_patch_regex(pattern: &str) -> Option<Regex> {
+    if let Some(cached) = PATCH_REGEX_CACHE.read().get(pattern) {
+        return cached.clone();
+    }
+    let compiled = Regex::new(pattern).ok();
+    let mut cache = PATCH_REGEX_CACHE.write();
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
+fn is_transient_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("status: 429")
+        || msg.contains("status: 500")
+        || msg.contains("status: 502")
+        || msg.contains("status: 503")
+        || msg.contains("status: 504")
+        || msg.contains("rate_limit")
+        || msg.contains("too many requests")
+        || msg.contains("overloaded")
+        || msg.contains("connection reset")
+        || msg.contains("connection closed")
+        || msg.contains("broken pipe")
+        || msg.contains("timed out")
+        || msg.contains("temporarily unavailable")
+}
+
+fn parse_retry_after_secs(err: &anyhow::Error) -> Option<u64> {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    let (_, rest) = msg.split_once("retry-after:")?;
+    let digits: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok().map(|s| s.min(30))
+}
+
+fn retry_backoff_duration(attempt: u32, err: &anyhow::Error) -> Duration {
+    if let Some(secs) = parse_retry_after_secs(err) {
+        return Duration::from_secs(secs.max(1));
+    }
+    let base_ms = 500u64.saturating_mul(1u64 << attempt.min(4));
+    let jitter_ms = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis() as u64)
+        .unwrap_or(0))
+        % 250;
+    Duration::from_millis(base_ms + jitter_ms)
+}
+
 #[async_trait::async_trait]
 pub trait Client: Sync + Send {
     fn global_config(&self) -> &GlobalConfig;
@@ -50,20 +107,12 @@ pub trait Client: Sync + Send {
     fn model_mut(&mut self) -> &mut Model;
 
     fn build_client(&self) -> Result<ReqwestClient> {
-        let mut builder = ReqwestClient::builder();
         let extra = self.extra_config();
         let timeout = extra.and_then(|v| v.connect_timeout).unwrap_or(10);
-        if let Some(proxy) = extra.and_then(|v| v.proxy.as_deref()) {
-            builder = set_proxy(builder, proxy)?;
-        }
-        if let Some(user_agent) = self.global_config().read().user_agent.as_ref() {
-            builder = builder.user_agent(user_agent);
-        }
-        let client = builder
-            .connect_timeout(Duration::from_secs(timeout))
-            .build()
-            .with_context(|| "Failed to build client")?;
-        Ok(client)
+        let proxy = extra.and_then(|v| v.proxy.as_deref());
+        let user_agent = self.global_config().read().user_agent.clone();
+        get_pooled_http_client(proxy, Some(timeout), None, user_agent.as_deref())
+            .with_context(|| "Failed to build client")
     }
 
     async fn chat_completions(&self, input: Input) -> Result<ChatCompletionsOutput> {
@@ -72,10 +121,26 @@ pub trait Client: Sync + Send {
             return Ok(ChatCompletionsOutput::new(&content));
         }
         let client = self.build_client()?;
-        let data = input.prepare_completion_data(self.model(), false)?;
-        self.chat_completions_inner(&client, data)
-            .await
-            .with_context(|| "Failed to call chat-completions api")
+        let retry_limit = self.global_config().read().retry_limit;
+        let mut attempt = 0u32;
+        loop {
+            let data = input.prepare_completion_data(self.model(), false)?;
+            match self.chat_completions_inner(&client, data).await {
+                Ok(out) => return Ok(out),
+                Err(err) if attempt < retry_limit && is_transient_error(&err) => {
+                    let wait = retry_backoff_duration(attempt, &err);
+                    warn!(
+                        "Transient chat-completions error (attempt {}/{}), retrying in {:?}: {err}",
+                        attempt + 1,
+                        retry_limit,
+                        wait
+                    );
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err).with_context(|| "Failed to call chat-completions api"),
+            }
+        }
     }
 
     async fn chat_completions_streaming(
@@ -93,8 +158,30 @@ pub trait Client: Sync + Send {
                     return Ok(());
                 }
                 let client = self.build_client()?;
-                let data = input.prepare_completion_data(self.model(), true)?;
-                self.chat_completions_streaming_inner(&client, handler, data).await
+                let retry_limit = self.global_config().read().retry_limit;
+                let mut attempt = 0u32;
+                loop {
+                    let data = input.prepare_completion_data(self.model(), true)?;
+                    match self.chat_completions_streaming_inner(&client, handler, data).await {
+                        Ok(()) => return Ok(()),
+                        Err(err)
+                            if attempt < retry_limit
+                                && !handler.has_output()
+                                && is_transient_error(&err) =>
+                        {
+                            let wait = retry_backoff_duration(attempt, &err);
+                            warn!(
+                                "Transient streaming error before first byte (attempt {}/{}), retrying in {:?}: {err}",
+                                attempt + 1,
+                                retry_limit,
+                                wait
+                            );
+                            tokio::time::sleep(wait).await;
+                            attempt += 1;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
             } => {
                 handler.done();
                 ret.with_context(|| "Failed to call chat-completions api")
@@ -108,16 +195,36 @@ pub trait Client: Sync + Send {
 
     async fn embeddings(&self, data: &EmbeddingsData) -> Result<Vec<Vec<f32>>> {
         let client = self.build_client()?;
-        self.embeddings_inner(&client, data)
-            .await
-            .context("Failed to call embeddings api")
+        let retry_limit = self.global_config().read().retry_limit;
+        let mut attempt = 0u32;
+        loop {
+            match self.embeddings_inner(&client, data).await {
+                Ok(out) => return Ok(out),
+                Err(err) if attempt < retry_limit && is_transient_error(&err) => {
+                    let wait = retry_backoff_duration(attempt, &err);
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err).context("Failed to call embeddings api"),
+            }
+        }
     }
 
     async fn rerank(&self, data: &RerankData) -> Result<RerankOutput> {
         let client = self.build_client()?;
-        self.rerank_inner(&client, data)
-            .await
-            .context("Failed to call rerank api")
+        let retry_limit = self.global_config().read().retry_limit;
+        let mut attempt = 0u32;
+        loop {
+            match self.rerank_inner(&client, data).await {
+                Ok(out) => return Ok(out),
+                Err(err) if attempt < retry_limit && is_transient_error(&err) => {
+                    let wait = retry_backoff_duration(attempt, &err);
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err).context("Failed to call rerank api"),
+            }
+        }
     }
 
     async fn chat_completions_inner(
@@ -182,7 +289,8 @@ pub trait Client: Sync + Send {
         };
         for (key, patch) in patch_map {
             let key = ESCAPE_SLASH_RE.replace_all(&key, r"\/");
-            if let Ok(regex) = Regex::new(&format!("^({key})$")) {
+            let pattern = format!("^({key})$");
+            if let Some(regex) = get_cached_patch_regex(&pattern) {
                 if let Ok(true) = regex.is_match(self.model().name()) {
                     request_data.apply_patch(patch);
                     return;
@@ -341,6 +449,7 @@ pub type RerankOutput = Vec<RerankResult>;
 #[derive(Debug, Deserialize)]
 pub struct RerankResult {
     pub index: usize,
+    #[serde(alias = "score")]
     pub relevance_score: f64,
 }
 
@@ -415,18 +524,22 @@ pub async fn call_chat_completions(
     client: &dyn Client,
     abort_signal: AbortSignal,
 ) -> Result<(String, Vec<ToolResult>)> {
+    let started = Instant::now();
     let ret = abortable_run_with_spinner(
         client.chat_completions(input.clone()),
         tr("Generating", "正在生成"),
-        abort_signal,
+        abort_signal.clone(),
     )
     .await;
 
     match ret {
         Ok(ret) => {
+            let elapsed = started.elapsed();
             let ChatCompletionsOutput {
                 mut text,
                 tool_calls,
+                input_tokens,
+                output_tokens,
                 ..
             } = ret;
             if !text.is_empty() {
@@ -437,7 +550,18 @@ pub async fn call_chat_completions(
                     client.global_config().read().print_markdown(&text)?;
                 }
             }
-            Ok((text, eval_tool_calls(client.global_config(), tool_calls)?))
+            if print {
+                maybe_print_usage(
+                    client.global_config(),
+                    input_tokens,
+                    output_tokens,
+                    &text,
+                    elapsed,
+                );
+            }
+            let tool_results =
+                eval_tool_calls(client.global_config(), tool_calls, abort_signal).await?;
+            Ok((text, tool_results))
         }
         Err(err) => Err(err),
     }
@@ -448,6 +572,7 @@ pub async fn call_chat_completions_streaming(
     client: &dyn Client,
     abort_signal: AbortSignal,
 ) -> Result<(String, Vec<ToolResult>)> {
+    let started = Instant::now();
     let (tx, rx) = unbounded_channel();
     let mut handler = SseHandler::new(tx, abort_signal.clone());
 
@@ -462,13 +587,32 @@ pub async fn call_chat_completions_streaming(
 
     render_ret?;
 
-    let (text, tool_calls) = handler.take();
+    let elapsed = started.elapsed();
+    let (text, tool_calls, input_tokens, output_tokens) = handler.take_with_usage();
     match send_ret {
         Ok(_) => {
+            if !client.global_config().read().dry_run && text.is_empty() && tool_calls.is_empty() {
+                bail!(
+                    "{}",
+                    tr(
+                        "Model returned an empty response (stream ended with no text or tool calls; check backend server logs, VRAM, or context length).",
+                        "模型返回空响应（流已结束但未收到任何文本或工具调用，请检查后端服务日志、显存或上下文长度设置）。"
+                    )
+                );
+            }
             if !text.is_empty() && !text.ends_with('\n') {
                 println!();
             }
-            Ok((text, eval_tool_calls(client.global_config(), tool_calls)?))
+            maybe_print_usage(
+                client.global_config(),
+                input_tokens,
+                output_tokens,
+                &text,
+                elapsed,
+            );
+            let tool_results =
+                eval_tool_calls(client.global_config(), tool_calls, abort_signal).await?;
+            Ok((text, tool_results))
         }
         Err(err) => {
             if !text.is_empty() {
@@ -477,6 +621,32 @@ pub async fn call_chat_completions_streaming(
             Err(err)
         }
     }
+}
+
+fn maybe_print_usage(
+    config: &GlobalConfig,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    text: &str,
+    elapsed: Duration,
+) {
+    if !*IS_STDOUT_TERMINAL || !config.read().show_usage {
+        return;
+    }
+    let secs = elapsed.as_secs_f64().max(0.001);
+    let est_out = output_tokens.unwrap_or_else(|| estimate_token_length(text) as u64);
+    let tps = (est_out as f64) / secs;
+    let summary = match (input_tokens, output_tokens) {
+        (Some(inp), Some(out)) => {
+            format!("[tokens: in={inp} out={out} | {secs:.2}s | {tps:.1} tok/s]")
+        }
+        (None, Some(out)) => format!("[tokens: out={out} | {secs:.2}s | {tps:.1} tok/s]"),
+        (Some(inp), None) => {
+            format!("[tokens: in={inp} out≈{est_out} | {secs:.2}s | ~{tps:.1} tok/s]")
+        }
+        (None, None) => format!("[tokens: out≈{est_out} | {secs:.2}s | ~{tps:.1} tok/s]"),
+    };
+    println!("{}", dimmed_text(&summary));
 }
 
 pub fn noop_prepare_embeddings<T>(_client: &T, _data: &EmbeddingsData) -> Result<RequestData> {
@@ -856,7 +1026,7 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
         .await
         {
             Ok(fetched_models) => {
-                model_names = MultiSelect::new(
+                model_names = localized_multiselect(
                     tr("LLMs to include (required):", "选择要包含的模型（必选）："),
                     fetched_models,
                 )
@@ -924,7 +1094,7 @@ fn select_model(model_names: Vec<String>) -> Result<String> {
     let model = if model_names.len() == 1 {
         model_names[0].clone()
     } else {
-        Select::new(
+        localized_select(
             tr("Default Model (required):", "默认模型（必选）："),
             model_names,
         )

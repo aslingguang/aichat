@@ -10,6 +10,7 @@ use std::{
 
 pub type AbortSignal = Arc<AbortSignalInner>;
 
+#[derive(Debug)]
 pub struct AbortSignalInner {
     ctrlc: AtomicBool,
     ctrld: AtomicBool,

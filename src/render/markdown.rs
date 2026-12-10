@@ -1,17 +1,22 @@
 use crate::utils::decode_bin;
 
 use ansi_colours::AsRGB;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use crossterm::style::{Color, Stylize};
 use crossterm::terminal;
 use std::collections::HashMap;
-use std::sync::LazyLock;
-use syntect::highlighting::{Color as SyntectColor, FontStyle, Style, Theme};
-use syntect::parsing::SyntaxSet;
-use syntect::{easy::HighlightLines, parsing::SyntaxReference};
+use std::sync::{Arc, LazyLock};
+use syntect::highlighting::{
+    Color as SyntectColor, FontStyle, HighlightIterator, HighlightState, Highlighter, Style, Theme,
+};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Comes from <https://github.com/sharkdp/bat/raw/5e77ca37e89c873e4490b42ff556370dc5c6ba4f/assets/syntaxes.bin>
 const SYNTAXES: &[u8] = include_bytes!("../../assets/syntaxes.bin");
+
+static SYNTAX_SET: LazyLock<Result<SyntaxSet, String>> = LazyLock::new(|| {
+    decode_bin(SYNTAXES).map_err(|err| format!("MarkdownRender: invalid syntaxes binary: {err}"))
+});
 
 static LANG_MAPS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let mut m = HashMap::new();
@@ -22,24 +27,28 @@ static LANG_MAPS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 
 pub struct MarkdownRender {
     options: RenderOptions,
-    syntax_set: SyntaxSet,
+    syntax_set: &'static SyntaxSet,
     code_color: Option<Color>,
-    md_syntax: SyntaxReference,
-    code_syntax: Option<SyntaxReference>,
+    md_syntax: &'static SyntaxReference,
+    code_syntax: Option<&'static SyntaxReference>,
+    code_block_lines: Vec<String>,
     prev_line_type: LineType,
     wrap_width: Option<u16>,
 }
 
+const MAX_CODE_CONTEXT_LINES: usize = 128;
+
 impl MarkdownRender {
     pub fn init(options: RenderOptions) -> Result<Self> {
-        let syntax_set: SyntaxSet =
-            decode_bin(SYNTAXES).with_context(|| "MarkdownRender: invalid syntaxes binary")?;
+        let syntax_set = SYNTAX_SET.as_ref().map_err(|err| anyhow!("{err}"))?;
 
         let code_color = options
             .theme
             .as_ref()
             .map(|theme| get_code_color(theme, options.truecolor));
-        let md_syntax = syntax_set.find_syntax_by_extension("md").unwrap().clone();
+        let md_syntax = syntax_set
+            .find_syntax_by_extension("md")
+            .ok_or_else(|| anyhow!("MarkdownRender: missing markdown syntax"))?;
         let line_type = LineType::Normal;
         let wrap_width = match options.wrap.as_deref() {
             None => None,
@@ -62,6 +71,7 @@ impl MarkdownRender {
             code_color,
             md_syntax,
             code_syntax: None,
+            code_block_lines: Vec::new(),
             prev_line_type: line_type,
             wrap_width,
             options,
@@ -69,8 +79,9 @@ impl MarkdownRender {
     }
 
     pub fn render(&mut self, text: &str) -> String {
+        let mut code_state: Option<(ParseState, HighlightState)> = None;
         text.split('\n')
-            .map(|line| self.render_line_mut(line))
+            .map(|line| self.render_line_mut(line, &mut code_state))
             .collect::<Vec<String>>()
             .join("\n")
     }
@@ -78,27 +89,42 @@ impl MarkdownRender {
     pub fn render_line(&self, line: &str) -> String {
         let (_, code_syntax, is_code) = self.check_line(line);
         if is_code {
-            self.highlight_code_line(line, &code_syntax)
+            let mut state: Option<(ParseState, HighlightState)> = None;
+            self.highlight_code_line(line, code_syntax, &mut state)
         } else {
-            self.highlight_line(line, &self.md_syntax, false)
+            self.highlight_line_stateless(line, self.md_syntax, false)
         }
     }
 
-    fn render_line_mut(&mut self, line: &str) -> String {
+    fn render_line_mut(
+        &mut self,
+        line: &str,
+        code_state: &mut Option<(ParseState, HighlightState)>,
+    ) -> String {
         let (line_type, code_syntax, is_code) = self.check_line(line);
+        if line_type == LineType::CodeBegin || line_type == LineType::CodeEnd {
+            *code_state = None;
+            self.code_block_lines.clear();
+        }
         let output = if is_code {
-            self.highlight_code_line(line, &code_syntax)
+            let out = self.highlight_code_line(line, code_syntax, code_state);
+            if self.code_block_lines.len() >= MAX_CODE_CONTEXT_LINES {
+                self.code_block_lines.remove(0);
+            }
+            self.code_block_lines.push(line.to_string());
+            out
         } else {
-            self.highlight_line(line, &self.md_syntax, false)
+            *code_state = None;
+            self.highlight_line_stateless(line, self.md_syntax, false)
         };
         self.prev_line_type = line_type;
         self.code_syntax = code_syntax;
         output
     }
 
-    fn check_line(&self, line: &str) -> (LineType, Option<SyntaxReference>, bool) {
+    fn check_line(&self, line: &str) -> (LineType, Option<&'static SyntaxReference>, bool) {
         let mut line_type = self.prev_line_type;
-        let mut code_syntax = self.code_syntax.clone();
+        let mut code_syntax = self.code_syntax;
         let mut is_code = false;
         if let Some(lang) = detect_code_block(line) {
             match line_type {
@@ -107,7 +133,7 @@ impl MarkdownRender {
                     code_syntax = if lang.is_empty() {
                         None
                     } else {
-                        self.find_syntax(&lang).cloned()
+                        self.find_syntax(&lang)
                     };
                 }
                 LineType::CodeBegin | LineType::CodeInner => {
@@ -124,7 +150,7 @@ impl MarkdownRender {
                 LineType::CodeBegin => {
                     if code_syntax.is_none() {
                         if let Some(syntax) = self.syntax_set.find_syntax_by_first_line(line) {
-                            code_syntax = Some(syntax.clone());
+                            code_syntax = Some(syntax);
                         }
                     }
                     line_type = LineType::CodeInner;
@@ -138,26 +164,73 @@ impl MarkdownRender {
         (line_type, code_syntax, is_code)
     }
 
-    fn highlight_line(&self, line: &str, syntax: &SyntaxReference, is_code: bool) -> String {
+    fn highlight_line_stateless(
+        &self,
+        line: &str,
+        syntax: &SyntaxReference,
+        is_code: bool,
+    ) -> String {
         let ws: String = line.chars().take_while(|c| c.is_whitespace()).collect();
         let trimmed_line: &str = &line[ws.len()..];
         let mut line_highlighted = None;
         if let Some(theme) = &self.options.theme {
-            let mut highlighter = HighlightLines::new(syntax, theme);
-            if let Ok(ranges) = highlighter.highlight_line(trimmed_line, &self.syntax_set) {
+            let highlighter = Highlighter::new(theme);
+            let mut parse_state = ParseState::new(syntax);
+            let mut highlight_state = HighlightState::new(&highlighter, ScopeStack::new());
+            if let Ok(ops) = parse_state.parse_line(trimmed_line, self.syntax_set) {
+                let ranges: Vec<(Style, &str)> =
+                    HighlightIterator::new(&mut highlight_state, &ops, trimmed_line, &highlighter)
+                        .collect();
                 line_highlighted = Some(format!(
                     "{ws}{}",
                     as_terminal_escaped(&ranges, self.options.truecolor)
-                ))
+                ));
             }
         }
         let line = line_highlighted.unwrap_or_else(|| line.into());
         self.wrap_line(line, is_code)
     }
 
-    fn highlight_code_line(&self, line: &str, code_syntax: &Option<SyntaxReference>) -> String {
+    fn highlight_code_line(
+        &self,
+        line: &str,
+        code_syntax: Option<&'static SyntaxReference>,
+        code_state: &mut Option<(ParseState, HighlightState)>,
+    ) -> String {
         if let Some(syntax) = code_syntax {
-            self.highlight_line(line, syntax, true)
+            let mut line_highlighted = None;
+            if let Some(theme) = &self.options.theme {
+                let highlighter = Highlighter::new(theme);
+                let (parse_state, highlight_state) = code_state.get_or_insert_with(|| {
+                    let mut ps = ParseState::new(syntax);
+                    let mut hs = HighlightState::new(&highlighter, ScopeStack::new());
+                    for prev_line in &self.code_block_lines {
+                        let prev_nl = format!("{prev_line}\n");
+                        if let Ok(ops) = ps.parse_line(&prev_nl, self.syntax_set) {
+                            for _ in HighlightIterator::new(&mut hs, &ops, &prev_nl, &highlighter) {
+                            }
+                        }
+                    }
+                    (ps, hs)
+                });
+                let line_with_nl = format!("{line}\n");
+                if let Ok(ops) = parse_state.parse_line(&line_with_nl, self.syntax_set) {
+                    let ranges: Vec<(Style, &str)> =
+                        HighlightIterator::new(highlight_state, &ops, &line_with_nl, &highlighter)
+                            .filter_map(|(style, s)| {
+                                let s = s.strip_suffix('\n').unwrap_or(s);
+                                if s.is_empty() {
+                                    None
+                                } else {
+                                    Some((style, s))
+                                }
+                            })
+                            .collect();
+                    line_highlighted = Some(as_terminal_escaped(&ranges, self.options.truecolor));
+                }
+            }
+            let line = line_highlighted.unwrap_or_else(|| line.into());
+            self.wrap_line(line, true)
         } else {
             let line = match self.code_color {
                 Some(color) => line.with(color).to_string(),
@@ -178,7 +251,7 @@ impl MarkdownRender {
         }
     }
 
-    fn find_syntax(&self, lang: &str) -> Option<&SyntaxReference> {
+    fn find_syntax(&self, lang: &str) -> Option<&'static SyntaxReference> {
         if let Some(new_lang) = LANG_MAPS.get(&lang.to_ascii_lowercase()) {
             self.syntax_set.find_syntax_by_name(new_lang)
         } else {
@@ -199,7 +272,7 @@ fn wrap(text: &str, width: usize) -> String {
 
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
-    pub theme: Option<Theme>,
+    pub theme: Option<Arc<Theme>>,
     pub wrap: Option<String>,
     pub wrap_code: bool,
     pub truecolor: bool,
@@ -207,7 +280,7 @@ pub struct RenderOptions {
 
 impl RenderOptions {
     pub(crate) fn new(
-        theme: Option<Theme>,
+        theme: Option<Arc<Theme>>,
         wrap: Option<String>,
         wrap_code: bool,
         truecolor: bool,

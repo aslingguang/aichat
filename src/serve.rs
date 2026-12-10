@@ -5,7 +5,7 @@ use bytes::Bytes;
 use chrono::{Timelike, Utc};
 use futures_util::StreamExt;
 use http::{Method, Response, StatusCode};
-use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
+use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited, StreamBody};
 use hyper::{
     body::{Frame, Incoming},
     service::service_fn,
@@ -15,12 +15,16 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     convert::Infallible,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    task::{Context as TaskContext, Poll},
+    time::SystemTime,
 };
 use tokio::{
     net::TcpListener,
@@ -33,12 +37,56 @@ use tokio_graceful::Shutdown;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 const DEFAULT_MODEL_NAME: &str = "default";
+const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const PLAYGROUND_HTML: &[u8] = include_bytes!("../assets/playground.html");
 const ARENA_HTML: &[u8] = include_bytes!("../assets/arena.html");
 
 type AppResponse = Response<BoxBody<Bytes, Infallible>>;
 
-pub async fn run(config: GlobalConfig, addr: Option<String>) -> Result<()> {
+struct AbortOnDropStream<S> {
+    inner: S,
+    abort_signal: AbortSignal,
+    finished: bool,
+}
+
+impl<S> AbortOnDropStream<S> {
+    fn new(inner: S, abort_signal: AbortSignal) -> Self {
+        Self {
+            inner,
+            abort_signal,
+            finished: false,
+        }
+    }
+}
+
+impl<S, T> futures_util::Stream for AbortOnDropStream<S>
+where
+    S: futures_util::Stream<Item = T> + Unpin,
+{
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let poll = Pin::new(&mut self.inner).poll_next(cx);
+        if matches!(poll, Poll::Ready(None)) {
+            self.finished = true;
+        }
+        poll
+    }
+}
+
+impl<S> Drop for AbortOnDropStream<S> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.abort_signal.set_ctrlc();
+        }
+    }
+}
+
+pub async fn run(
+    config: GlobalConfig,
+    addr: Option<String>,
+    api_key: Option<String>,
+) -> Result<()> {
     let addr = match addr {
         Some(addr) => {
             if let Ok(port) = addr.parse::<u16>() {
@@ -51,17 +99,57 @@ pub async fn run(config: GlobalConfig, addr: Option<String>) -> Result<()> {
         }
         None => config.read().serve_addr(),
     };
-    let server = Arc::new(Server::new(&config));
+    let api_key = api_key
+        .or_else(|| std::env::var(get_env_name("serve_api_key")).ok())
+        .filter(|v| !v.trim().is_empty());
+    let server = Arc::new(Server::new(&config, api_key.clone()));
     let listener = TcpListener::bind(&addr).await?;
+    let local_addr = listener.local_addr().ok();
+    if api_key.is_none() && is_non_loopback_bind(&addr, local_addr) {
+        println!(
+            "{}",
+            warning_text(
+                "⚠ WARNING: --serve is bound to a non-loopback address without authentication (--serve-api-key / AICHAT_LG_SERVE_API_KEY) and with permissive CORS (*)."
+            )
+        );
+    }
     let stop_server = server.run(listener).await?;
     println!("Chat Completions API: http://{addr}/v1/chat/completions");
     println!("Embeddings API:       http://{addr}/v1/embeddings");
     println!("Rerank API:           http://{addr}/v1/rerank");
     println!("LLM Playground:       http://{addr}/playground");
     println!("LLM Arena:            http://{addr}/arena?num=2");
+    if api_key.is_some() {
+        println!("Authentication:       Bearer API key enabled");
+    }
     shutdown_signal().await;
     let _ = stop_server.send(());
     Ok(())
+}
+
+fn is_non_loopback_bind(addr: &str, local_addr: Option<SocketAddr>) -> bool {
+    if let Some(sa) = local_addr {
+        return !sa.ip().is_loopback();
+    }
+    let host = addr.split(':').next().unwrap_or("");
+    !matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn max_body_bytes() -> usize {
+    std::env::var(get_env_name("serve_max_body_bytes"))
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_MAX_BODY_BYTES)
+}
+
+async fn read_limited_body(req: hyper::Request<Incoming>) -> Result<Bytes> {
+    let limit = max_body_bytes();
+    let limited = Limited::new(req.into_body(), limit);
+    let collected = limited.collect().await.map_err(|err| {
+        anyhow!("Request body exceeds limit ({limit} bytes) or failed to read: {err}")
+    })?;
+    Ok(collected.to_bytes())
 }
 
 struct Server {
@@ -69,10 +157,12 @@ struct Server {
     models: Vec<Value>,
     roles: Vec<Role>,
     rags: Vec<String>,
+    api_key: Option<String>,
+    rag_cache: RwLock<HashMap<String, (SystemTime, Arc<Rag>)>>,
 }
 
 impl Server {
-    fn new(config: &GlobalConfig) -> Self {
+    fn new(config: &GlobalConfig, api_key: Option<String>) -> Self {
         let mut config = config.read().clone();
         config.functions = Functions::default();
         let mut models = list_all_models(&config);
@@ -103,6 +193,8 @@ impl Server {
             models,
             roles: Config::all_roles(),
             rags: Config::list_rags(),
+            api_key,
+            rag_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -155,7 +247,11 @@ impl Server {
         }
 
         let mut status = StatusCode::OK;
-        let res = if path == "/v1/chat/completions" {
+        let is_api_path = path.starts_with("/v1/");
+        let res = if is_api_path && !self.is_authorized(&req) {
+            status = StatusCode::UNAUTHORIZED;
+            Err(anyhow!("Unauthorized: invalid or missing API key"))
+        } else if path == "/v1/chat/completions" {
             self.chat_completions(req).await
         } else if path == "/v1/embeddings" {
             self.embeddings(req).await
@@ -233,8 +329,41 @@ impl Server {
         Ok(res)
     }
 
+    fn is_authorized(&self, req: &hyper::Request<Incoming>) -> bool {
+        let Some(expected) = self.api_key.as_deref() else {
+            return true;
+        };
+        let Some(auth) = req
+            .headers()
+            .get(hyper::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return false;
+        };
+        auth.strip_prefix("Bearer ")
+            .map(|token| token.trim() == expected)
+            .unwrap_or(false)
+    }
+
+    fn load_cached_rag(&self, config: &GlobalConfig, name: &str) -> Result<Arc<Rag>> {
+        let rag_path = config.read().rag_file_safe(name)?;
+        let mtime = std::fs::metadata(&rag_path)
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if let Some((cached_mtime, rag)) = self.rag_cache.read().get(name) {
+            if *cached_mtime == mtime {
+                return Ok(Arc::clone(rag));
+            }
+        }
+        let rag = Arc::new(Rag::load(config, name, &rag_path)?);
+        self.rag_cache
+            .write()
+            .insert(name.to_string(), (mtime, Arc::clone(&rag)));
+        Ok(rag)
+    }
+
     async fn search_rag(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = read_limited_body(req).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -246,8 +375,7 @@ impl Server {
 
         let abort_signal = create_abort_signal();
 
-        let rag_path = config.read().rag_file(&name);
-        let rag = Rag::load(&config, &name, &rag_path)?;
+        let rag = self.load_cached_rag(&config, &name)?;
 
         let rag_result = Config::search_rag(&config, &rag, &input, abort_signal).await?;
 
@@ -259,7 +387,7 @@ impl Server {
     }
 
     async fn chat_completions(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = read_limited_body(req).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -322,10 +450,11 @@ impl Server {
 
         if stream {
             let (tx, mut rx) = unbounded_channel();
+            let stream_abort_signal = abort_signal.clone();
             tokio::spawn(async move {
                 let is_first = Arc::new(AtomicBool::new(true));
                 let (sse_tx, sse_rx) = unbounded_channel();
-                let mut handler = SseHandler::new(sse_tx, abort_signal);
+                let mut handler = SseHandler::new(sse_tx, abort_signal.clone());
                 async fn map_event(
                     mut sse_rx: UnboundedReceiver<SseEvent>,
                     tx: &UnboundedSender<ResEvent>,
@@ -354,42 +483,50 @@ impl Server {
                     mut data: ChatCompletionsData,
                     tx: &UnboundedSender<ResEvent>,
                     is_first: Arc<AtomicBool>,
+                    abort_signal: AbortSignal,
                 ) {
-                    if client.model().no_stream() {
-                        data.stream = false;
-                        let ret = client.chat_completions_inner(http_client, data).await;
-                        match ret {
-                            Ok(output) => {
-                                let ChatCompletionsOutput {
-                                    text, tool_calls, ..
-                                } = output;
-                                let _ = tx.send(ResEvent::First(None));
-                                is_first.store(false, Ordering::SeqCst);
-                                let _ = tx.send(ResEvent::Text(text));
+                    tokio::select! {
+                        _ = async {
+                            if client.model().no_stream() {
+                                data.stream = false;
+                                let ret = client.chat_completions_inner(http_client, data).await;
+                                match ret {
+                                    Ok(output) => {
+                                        let ChatCompletionsOutput {
+                                            text, tool_calls, ..
+                                        } = output;
+                                        let _ = tx.send(ResEvent::First(None));
+                                        is_first.store(false, Ordering::SeqCst);
+                                        let _ = tx.send(ResEvent::Text(text));
+                                        if !tool_calls.is_empty() {
+                                            let _ = tx.send(ResEvent::ToolCalls(tool_calls));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(ResEvent::First(Some(format!("{err:?}"))));
+                                        is_first.store(false, Ordering::SeqCst)
+                                    }
+                                };
+                            } else {
+                                let ret = client
+                                    .chat_completions_streaming_inner(http_client, handler, data)
+                                    .await;
+                                let first = match ret {
+                                    Ok(()) => None,
+                                    Err(err) => Some(format!("{err:?}")),
+                                };
+                                if is_first.load(Ordering::SeqCst) {
+                                    let _ = tx.send(ResEvent::First(first));
+                                    is_first.store(false, Ordering::SeqCst)
+                                }
+                                let tool_calls = handler.tool_calls().to_vec();
                                 if !tool_calls.is_empty() {
                                     let _ = tx.send(ResEvent::ToolCalls(tool_calls));
                                 }
                             }
-                            Err(err) => {
-                                let _ = tx.send(ResEvent::First(Some(format!("{err:?}"))));
-                                is_first.store(false, Ordering::SeqCst)
-                            }
-                        };
-                    } else {
-                        let ret = client
-                            .chat_completions_streaming_inner(http_client, handler, data)
-                            .await;
-                        let first = match ret {
-                            Ok(()) => None,
-                            Err(err) => Some(format!("{err:?}")),
-                        };
-                        if is_first.load(Ordering::SeqCst) {
-                            let _ = tx.send(ResEvent::First(first));
-                            is_first.store(false, Ordering::SeqCst)
-                        }
-                        let tool_calls = handler.tool_calls().to_vec();
-                        if !tool_calls.is_empty() {
-                            let _ = tx.send(ResEvent::ToolCalls(tool_calls));
+                        } => {}
+                        _ = wait_abort_signal(&abort_signal) => {
+                            debug!("Upstream streaming cancelled due to client disconnect");
                         }
                     }
                     handler.done();
@@ -402,7 +539,8 @@ impl Server {
                         &mut handler,
                         data,
                         &tx,
-                        is_first
+                        is_first,
+                        abort_signal,
                     ),
                 );
             });
@@ -443,12 +581,13 @@ impl Server {
                     }
                 }
             });
+            let guarded_stream = AbortOnDropStream::new(Box::pin(stream), stream_abort_signal);
             let res = Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "text/event-stream")
                 .header("Cache-Control", "no-cache")
                 .header("Connection", "keep-alive")
-                .body(BodyExt::boxed(StreamBody::new(stream)))?;
+                .body(BodyExt::boxed(StreamBody::new(guarded_stream)))?;
             Ok(res)
         } else {
             let output = client.chat_completions_inner(&http_client, data).await?;
@@ -468,7 +607,7 @@ impl Server {
     }
 
     async fn embeddings(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = read_limited_body(req).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -524,7 +663,7 @@ impl Server {
     }
 
     async fn rerank(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = read_limited_body(req).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -880,13 +1019,22 @@ fn parse_messages(message: Vec<Value>) -> Result<Vec<Message>> {
                     tool_values.push((value, tool_call_id));
 
                     if tool_calls.len() == tool_values.len() {
-                        let mut list = vec![];
-                        for ((id, name, arguments), (value, tool_call_id)) in
-                            tool_calls.into_iter().zip(tool_values)
-                        {
-                            if id != tool_call_id {
-                                return Err(err());
+                        let mut by_id: HashMap<String, Value> = HashMap::new();
+                        let mut ordered_fallback = Vec::new();
+                        for (val, call_id) in tool_values {
+                            if let Some(cid) = call_id {
+                                by_id.insert(cid, val);
+                            } else {
+                                ordered_fallback.push(val);
                             }
+                        }
+                        let mut fallback_iter = ordered_fallback.into_iter();
+                        let mut list = Vec::with_capacity(tool_calls.len());
+                        for (id, name, arguments) in tool_calls {
+                            let value = match &id {
+                                Some(cid) => by_id.remove(cid).ok_or_else(err)?,
+                                None => fallback_iter.next().ok_or_else(err)?,
+                            };
                             list.push(ToolResult::new(ToolCall::new(name, arguments, id), value))
                         }
                         output.push(Message::new(
@@ -932,4 +1080,50 @@ fn parse_tools(tools: Option<Vec<Value>>) -> Result<Option<Vec<FunctionDeclarati
         }
     }
     Ok(Some(functions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_messages_out_of_order_tool_call_ids() {
+        let raw = vec![
+            json!({"role": "user", "content": "check both"}),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "fn_a", "arguments": "{\"x\":1}"}},
+                    {"id": "call_2", "type": "function", "function": {"name": "fn_b", "arguments": "{\"y\":2}"}}
+                ]
+            }),
+            json!({"role": "tool", "tool_call_id": "call_2", "content": "\"res_b\""}),
+            json!({"role": "tool", "tool_call_id": "call_1", "content": "\"res_a\""}),
+        ];
+        let msgs = parse_messages(raw).unwrap();
+        assert_eq!(msgs.len(), 2);
+        match &msgs[1].content {
+            MessageContent::ToolCalls(tc) => {
+                assert_eq!(tc.tool_results.len(), 2);
+                assert_eq!(tc.tool_results[0].call.id.as_deref(), Some("call_1"));
+                assert_eq!(tc.tool_results[0].output, json!("res_a"));
+                assert_eq!(tc.tool_results[1].call.id.as_deref(), Some("call_2"));
+                assert_eq!(tc.tool_results[1].output, json!("res_b"));
+            }
+            _ => panic!("expected ToolCalls message"),
+        }
+    }
+
+    #[test]
+    fn test_is_non_loopback_bind() {
+        assert!(!is_non_loopback_bind(
+            "127.0.0.1:8000",
+            Some("127.0.0.1:8000".parse().unwrap())
+        ));
+        assert!(is_non_loopback_bind(
+            "0.0.0.0:8000",
+            Some("0.0.0.0:8000".parse().unwrap())
+        ));
+    }
 }

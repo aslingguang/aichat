@@ -45,11 +45,22 @@ _aichat_lg() {
 '--list-roles[List all roles]' \
 '-a[Start an agent]:AGENT:->agents' \
 '--agent[Start an agent]:AGENT:->agents' \
+'--add-agent[Create a new agent via interactive wizard]:AGENT: ' \
 '--agent-variable[Set agent variables]' \
 '--update-agent-config[Update agent config.yaml]:AGENT:->agents' \
+'--delete-agent[Delete agent definition(s)]:AGENT:->agents' \
 '--delete-agent-data[Delete agent data]:AGENT:->agents' \
 '--list-agents[List all agents]' \
+'--use-tools[Enable tool(s) or aliases for this run]:TOOLS:->tools' \
+'--tools[Alias for --use-tools]:TOOLS:->tools' \
+'--add-tool[Generate functions.json entry and single executable skeleton]:TOOL: ' \
+'--update-tool[Edit tool script/description/functions.json or regenerate skeleton]:TOOL:->tools' \
+'--test-tool[Test a declared tool locally]:TOOL:->tools' \
+'--delete-tool[Delete declared tool(s)]:TOOL:->tools' \
+'--list-tools[List all declared tools]' \
 '--rag[Start a RAG]:RAG:->rags' \
+'--add-rag[Create a new RAG knowledge base via interactive wizard]:RAG: ' \
+'--init-rag[Non-interactively initialize a RAG index from --file paths]' \
 '--rebuild-rag[Rebuild the RAG to sync document changes]' \
 '--delete-rag[Delete RAG(s)]:RAG:->rags' \
 '--list-rags[List all RAGs]' \
@@ -59,7 +70,7 @@ _aichat_lg() {
 '--delete-macro[Delete macro(s)]:MACRO:->macros' \
 '--list-macros[List all macros]' \
 '--config[Interactive config center or help/preset/save-preset/delete-preset/list/get/set/unset]:ACTION:(help preset save-preset delete-preset list get set unset)' \
-'--guide[Built-in zero-doc quick guide & recommendations]:TOPIC:(quickstart providers config repl workflows all)' \
+'--guide[Built-in zero-doc quick guide & recommendations]:TOPIC:(quickstart providers config repl rag agent macro tools workflows all)' \
 '--doctor[Diagnose config.yaml syntax, model connectivity, env overrides & external tools]' \
 '--language[Temporarily set display language]:LANG:(en zh auto)' \
 '--set-language[Set and save default display language]:LANG:(en zh auto)' \
@@ -76,6 +87,7 @@ _aichat_lg() {
 '--dry-run[Display the message without sending it]' \
 '--info[Display information]' \
 '--serve[Serve the LLM API and WebAPP]' \
+'--serve-api-key[Bearer API key required for --serve /v1/* endpoints]:KEY: ' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -86,7 +98,7 @@ _aichat_lg() {
     _arguments "${_arguments_options[@]}" $common \
         && ret=0
     case $state in
-        models|roles|sessions|agents|rags|macros|providers)
+        models|roles|sessions|agents|tools|rags|macros|providers)
             local -a values expl
             values=( ${(f)"$(_call_program values aichat-lg --list-$state)"} )
             _wanted values expl $state compadd -a values && ret=0

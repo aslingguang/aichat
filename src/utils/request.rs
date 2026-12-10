@@ -4,6 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use fancy_regex::Regex;
 use futures_util::{stream, StreamExt};
 use http::header::CONTENT_TYPE;
+use parking_lot::RwLock;
 use reqwest::Url;
 use scraper::{Html, Selector};
 use serde::Deserialize;
@@ -27,11 +28,65 @@ const MAX_CRAWLS: usize = 5;
 const BREAK_ON_ERROR: bool = false;
 const USER_AGENT: &str = "curl/8.6.0";
 
-static CLIENT: LazyLock<Result<reqwest::Client>> = LazyLock::new(|| {
-    let builder = reqwest::ClientBuilder::new().timeout(Duration::from_secs(16));
-    let client = builder.build()?;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HttpClientKey {
+    proxy: Option<String>,
+    connect_timeout: u64,
+    request_timeout: Option<u64>,
+    user_agent: Option<String>,
+}
+
+static HTTP_CLIENT_POOL: LazyLock<RwLock<HashMap<HttpClientKey, reqwest::Client>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+static DEFAULT_HTTP_USER_AGENT: LazyLock<RwLock<Option<String>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+pub fn set_default_http_user_agent(user_agent: Option<String>) {
+    *DEFAULT_HTTP_USER_AGENT.write() = user_agent;
+}
+
+pub fn get_pooled_http_client(
+    proxy: Option<&str>,
+    connect_timeout: Option<u64>,
+    request_timeout: Option<u64>,
+    user_agent: Option<&str>,
+) -> Result<reqwest::Client> {
+    let key = HttpClientKey {
+        proxy: proxy.map(|v| v.to_string()),
+        connect_timeout: connect_timeout.unwrap_or(10),
+        request_timeout,
+        user_agent: user_agent.map(|v| v.to_string()),
+    };
+    if let Some(client) = HTTP_CLIENT_POOL.read().get(&key) {
+        return Ok(client.clone());
+    }
+    let mut builder =
+        reqwest::ClientBuilder::new().connect_timeout(Duration::from_secs(key.connect_timeout));
+    if let Some(timeout) = key.request_timeout {
+        builder = builder.timeout(Duration::from_secs(timeout));
+    }
+    if let Some(proxy) = key.proxy.as_deref() {
+        builder = set_proxy(builder, proxy)?;
+    }
+    if let Some(ua) = key.user_agent.as_deref() {
+        builder = builder.user_agent(ua);
+    }
+    let client = builder
+        .build()
+        .with_context(|| "Failed to build HTTP client")?;
+    let mut pool = HTTP_CLIENT_POOL.write();
+    if pool.len() >= 64 {
+        pool.clear();
+    }
+    pool.insert(key, client.clone());
     Ok(client)
-});
+}
+
+fn default_fetch_client() -> Result<reqwest::Client> {
+    let ua = DEFAULT_HTTP_USER_AGENT.read().clone();
+    get_pooled_http_client(None, Some(10), Some(30), ua.as_deref())
+}
 
 static PRESET: LazyLock<Vec<(Regex, CrawlOptions)>> = LazyLock::new(|| {
     vec![
@@ -58,10 +113,7 @@ static GITHUB_REPO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^https://github\.com/([^/]+)/([^/]+)/tree/([^/]+)").unwrap());
 
 pub async fn fetch(url: &str) -> Result<String> {
-    let client = match *CLIENT {
-        Ok(ref client) => client,
-        Err(ref err) => bail!("{err}"),
-    };
+    let client = default_fetch_client()?;
     let res = client.get(url).send().await?;
     let output = res.text().await?;
     Ok(output)
@@ -76,10 +128,7 @@ pub async fn fetch_with_loaders(
         let contents = run_loader_command(path, URL_LOADER, loader_command)?;
         return Ok((contents, DEFAULT_EXTENSION.into()));
     }
-    let client = match *CLIENT {
-        Ok(ref client) => client,
-        Err(ref err) => bail!("{err}"),
-    };
+    let client = default_fetch_client()?;
     let mut res = client.get(path).send().await?;
     if !res.status().is_success() {
         bail!("Invalid status: {}", res.status());
@@ -136,15 +185,16 @@ pub async fn fetch_with_loaders(
     } else {
         match loaders.get(&extension) {
             Some(loader_command) => {
-                let save_path = temp_file("-download-", &format!(".{extension}"))
-                    .display()
-                    .to_string();
+                let save_guard =
+                    TempFileGuard::new(temp_file("-download-", &format!(".{extension}")));
+                let save_path = save_guard.display().to_string();
                 let mut save_file = tokio::fs::File::create(&save_path).await?;
                 let mut size = 0;
                 while let Some(chunk) = res.chunk().await? {
                     size += chunk.len();
                     save_file.write_all(&chunk).await?;
                 }
+                drop(save_file);
                 let contents = if size == 0 {
                     println!("{}", warning_text(&format!("No content at '{path}'")));
                     String::new()
@@ -171,26 +221,12 @@ pub fn build_http_client(
     connect_timeout: Option<u64>,
     user_agent: Option<&str>,
 ) -> Result<reqwest::Client> {
-    let mut builder = reqwest::ClientBuilder::new()
-        .connect_timeout(Duration::from_secs(connect_timeout.unwrap_or(10)))
-        .timeout(Duration::from_secs(30));
-    if let Some(proxy) = proxy {
-        builder = set_proxy(builder, proxy)?;
-    }
-    if let Some(user_agent) = user_agent {
-        builder = builder.user_agent(user_agent);
-    }
-    builder
-        .build()
-        .with_context(|| "Failed to build HTTP client")
+    get_pooled_http_client(proxy, connect_timeout, Some(30), user_agent)
 }
 
 pub async fn fetch_models(api_base: &str, api_key: Option<&str>) -> Result<Vec<String>> {
-    let client = match *CLIENT {
-        Ok(ref client) => client,
-        Err(ref err) => bail!("{err}"),
-    };
-    fetch_models_with_client(client, api_base, api_key, None).await
+    let client = default_fetch_client()?;
+    fetch_models_with_client(&client, api_base, api_key, None).await
 }
 
 pub async fn fetch_models_with_client(
@@ -388,10 +424,7 @@ async fn crawl_gh_tree(start_url: &Url, exclude: &[String]) -> Result<Vec<String
     if path_segs.len() < 4 {
         bail!("Invalid gh tree {}", start_url.as_str());
     }
-    let client = match *CLIENT {
-        Ok(ref client) => client,
-        Err(ref err) => bail!("{err}"),
-    };
+    let client = default_fetch_client()?;
     let owner = path_segs[1];
     let repo = path_segs[2];
     let branch = path_segs[4];
@@ -454,10 +487,7 @@ async fn crawl_page(
     path: &str,
     options: CrawlOptions,
 ) -> Result<(String, String, Vec<String>)> {
-    let client = match *CLIENT {
-        Ok(ref client) => client,
-        Err(ref err) => bail!("{err}"),
-    };
+    let client = default_fetch_client()?;
     let location = start_url.join(path)?;
     let response = client
         .get(location.as_str())

@@ -1,13 +1,13 @@
 use crate::client::{ClientConfig, ModelData};
-use crate::config::{ensure_parent_exists, Config};
+use crate::config::Config;
 use crate::i18n::tr;
+use crate::utils::write_file_atomic;
 
 use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum YamlValue {
@@ -55,41 +55,7 @@ pub fn write_config_file(path: &Path, content: &str) -> Result<()> {
         )
     })?;
 
-    ensure_parent_exists(path)?;
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("No parent directory for '{}'", path.display()))?;
-    let file_name = path
-        .file_name()
-        .and_then(|v| v.to_str())
-        .unwrap_or("config.yaml");
-    let temp_path = parent.join(format!(".{file_name}.tmp.{}", process::id()));
-
-    std::fs::write(&temp_path, content)
-        .with_context(|| format!("Failed to write temp config '{}'", temp_path.display()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::prelude::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        let _ = std::fs::set_permissions(&temp_path, perms);
-    }
-
-    if let Err(err) = std::fs::rename(&temp_path, path) {
-        if let Err(write_err) = std::fs::write(path, content) {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(write_err).with_context(|| {
-                format!(
-                    "Failed to write config to '{}' (rename error: {err})",
-                    path.display()
-                )
-            });
-        }
-        let _ = std::fs::remove_file(&temp_path);
-    }
-
-    Ok(())
+    write_file_atomic(path, content.as_bytes(), true)
 }
 
 pub fn set_top_level_scalar(content: &str, key: &str, value: &str) -> Result<String> {

@@ -14,13 +14,11 @@ where
         .iter()
         .map(|(id, vec)| {
             let (h, l) = id.split();
-            let byte_slice = unsafe {
-                std::slice::from_raw_parts(
-                    vec.as_ptr() as *const u8,
-                    vec.len() * std::mem::size_of::<f32>(),
-                )
-            };
-            (format!("{h}-{l}"), STANDARD.encode(byte_slice))
+            let mut bytes = Vec::with_capacity(vec.len() * std::mem::size_of::<f32>());
+            for &val in vec {
+                bytes.extend_from_slice(&val.to_le_bytes());
+            }
+            (format!("{h}-{l}"), STANDARD.encode(&bytes))
         })
         .collect();
 
@@ -51,16 +49,12 @@ where
             return Err(de::Error::custom(format!("Invalid vector at '{key}'")));
         }
 
-        let num_f32s = decoded_data.len() / std::mem::size_of::<f32>();
-
-        let mut vec_f32 = vec![0.0f32; num_f32s];
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                decoded_data.as_ptr(),
-                vec_f32.as_mut_ptr() as *mut u8,
-                decoded_data.len(),
-            );
-        }
+        let vec_f32: Vec<f32> = decoded_data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
 
         decoded_map.insert(decoded_key, vec_f32);
     }

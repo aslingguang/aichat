@@ -2,7 +2,8 @@ use super::*;
 
 use crate::{
     client::Model,
-    function::{run_llm_function, Functions},
+    function::{run_llm_function_sync, Functions, ToolInvocationKind},
+    i18n::{localized_confirm, msg_required, tr},
 };
 
 use anyhow::{Context, Result};
@@ -38,7 +39,14 @@ impl Agent {
         let functions_dir = Config::agent_functions_dir(name);
         let definition_file_path = functions_dir.join("index.yaml");
         if !definition_file_path.exists() {
-            bail!("Unknown agent `{name}`");
+            bail!(
+                "{} `{name}` ({})",
+                tr("Unknown agent", "未找到智能体"),
+                tr(
+                    "run `aichat-lg --add-agent` to create one",
+                    "可运行 `aichat-lg --add-agent` 创建新智能体"
+                )
+            );
         }
         let functions_file_path = functions_dir.join("functions.json");
         let rag_path = Config::agent_rag_file(name, DEFAULT_AGENT_NAME);
@@ -79,9 +87,14 @@ impl Agent {
         } else if !definition.documents.is_empty() && !config.read().info_flag {
             let mut ans = false;
             if *IS_STDOUT_TERMINAL {
-                ans = Confirm::new("The agent has the documents, init RAG?")
-                    .with_default(true)
-                    .prompt()?;
+                ans = localized_confirm(
+                    tr(
+                        "This agent includes documents. Initialize its RAG knowledge base now?",
+                        "该智能体包含关联文档，是否立即初始化其专属 RAG 知识库？",
+                    ),
+                    true,
+                )
+                .prompt()?;
             }
             if ans {
                 let mut document_paths = vec![];
@@ -145,7 +158,10 @@ impl Agent {
                     }
                     if *IS_STDOUT_TERMINAL {
                         if !printed {
-                            println!("⚙ Init agent variables...");
+                            println!(
+                                "{}",
+                                tr("⚙ Init agent variables...", "⚙ 请填写智能体变量...")
+                            );
                             printed = true;
                         }
                         let value = Text::new(&format!(
@@ -154,7 +170,7 @@ impl Agent {
                         ))
                         .with_validator(|input: &str| {
                             if input.trim().is_empty() {
-                                Ok(Validation::Invalid("This field is required".into()))
+                                Ok(Validation::Invalid(msg_required().into()))
                             } else {
                                 Ok(Validation::Valid)
                             }
@@ -169,7 +185,11 @@ impl Agent {
         }
         if !unset_variables.is_empty() {
             bail!(
-                "The following agent variables are required:\n{}",
+                "{}\n{}",
+                tr(
+                    "The following agent variables are required:",
+                    "以下智能体变量为必填项："
+                ),
                 unset_variables
                     .iter()
                     .map(|v| format!("  - {}: {}", v.name, v.description))
@@ -223,8 +243,12 @@ impl Agent {
         self.rag.clone()
     }
 
-    pub fn conversation_staters(&self) -> &[String] {
+    pub fn conversation_starters(&self) -> &[String] {
         &self.definition.conversation_starters
+    }
+
+    pub fn agent_tools(&self) -> Option<&str> {
+        self.config.agent_tools.as_deref()
     }
 
     pub fn interpolated_instructions(&self) -> String {
@@ -312,9 +336,12 @@ impl Agent {
     }
 
     fn run_instructions_fn(&self) -> Result<String> {
-        let value = run_llm_function(
-            self.name().to_string(),
-            vec!["_instructions".into(), "{}".into()],
+        let value = run_llm_function_sync(
+            ToolInvocationKind::Agent {
+                agent_name: self.name().to_string(),
+                function_name: "_instructions".into(),
+            },
+            "{}".into(),
             self.variable_envs(),
         )?;
         match value {
@@ -376,6 +403,8 @@ pub struct AgentConfig {
     pub top_p: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_tools: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_tools: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_prelude: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +444,9 @@ impl AgentConfig {
         }
         if let Some(v) = read_env_value::<String>(&with_prefix("use_tools")) {
             self.use_tools = v;
+        }
+        if let Some(v) = read_env_value::<String>(&with_prefix("agent_tools")) {
+            self.agent_tools = v;
         }
         if let Some(v) = read_env_value::<String>(&with_prefix("agent_prelude")) {
             self.agent_prelude = v;
@@ -519,22 +551,39 @@ pub struct AgentVariable {
 }
 
 pub fn list_agents() -> Vec<String> {
+    let mut discovered = std::collections::BTreeSet::new();
+    let agents_dir = Config::agents_functions_dir();
+    if let Ok(rd) = std::fs::read_dir(&agents_dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("index.yaml").exists() {
+                if let Some(name) = entry.file_name().to_str() {
+                    discovered.insert(name.to_string());
+                }
+            }
+        }
+    }
+
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
     let agents_file = Config::functions_dir().join("agents.txt");
-    let contents = match read_to_string(agents_file) {
-        Ok(v) => v,
-        Err(_) => return vec![],
-    };
-    contents
-        .split('\n')
-        .filter_map(|line| {
+    if let Ok(contents) = read_to_string(agents_file) {
+        for line in contents.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
-                None
-            } else {
-                Some(line.to_string())
+                continue;
             }
-        })
-        .collect()
+            if seen.insert(line.to_string()) {
+                ordered.push(line.to_string());
+            }
+        }
+    }
+    for name in discovered {
+        if seen.insert(name.clone()) {
+            ordered.push(name);
+        }
+    }
+    ordered
 }
 
 pub fn complete_agent_variables(agent_name: &str) -> Vec<(String, Option<String>)> {

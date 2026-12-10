@@ -1,4 +1,4 @@
-use crate::i18n::tr;
+use crate::i18n::{is_zh, tr};
 
 use anyhow::{Context, Result};
 use clap::{Arg, ArgAction, Command, CommandFactory, FromArgMatches, Parser};
@@ -99,12 +99,18 @@ pub struct Cli {
     /// Start an agent (interactive if omitted)
     #[clap(short = 'a', long, value_name = "AGENT")]
     pub agent: Option<Option<String>>,
+    /// Create a new agent via interactive wizard (interactive if omitted)
+    #[clap(long, value_name = "AGENT")]
+    pub add_agent: Option<Option<String>>,
     /// Set agent variables
     #[clap(long, value_names = ["NAME", "VALUE"], num_args = 2)]
     pub agent_variable: Vec<String>,
     /// Update agent configuration file (interactive if omitted)
     #[clap(long, value_name = "AGENT")]
     pub update_agent_config: Option<Option<String>>,
+    /// Delete agent definition(s) and optionally their data (interactive if omitted)
+    #[clap(long, value_name = "AGENT")]
+    pub delete_agent: Option<Option<String>>,
     /// Delete agent data (interactive if omitted)
     #[clap(long, value_name = "AGENT")]
     pub delete_agent_data: Option<Option<String>>,
@@ -112,10 +118,36 @@ pub struct Cli {
     #[clap(long)]
     pub list_agents: bool,
 
+    // ---- Tool / Function Calling Options ----
+    /// Enable tool(s)/aliases for this run (e.g. `all` or `tool1,tool2`; interactive if omitted)
+    #[clap(long, alias = "tools", value_name = "TOOLS")]
+    pub use_tools: Option<Option<String>>,
+    /// Create a tool: define parameters -> generate functions.json & script skeleton in functions/bin/
+    #[clap(long, value_name = "TOOL")]
+    pub add_tool: Option<Option<String>>,
+    /// Update a tool's description, edit its script, or regenerate skeleton from functions.json (interactive if omitted)
+    #[clap(long, value_name = "TOOL")]
+    pub update_tool: Option<Option<String>>,
+    /// Test a declared tool locally without calling an LLM
+    #[clap(long, value_name = "TOOL")]
+    pub test_tool: Option<Option<String>>,
+    /// Delete declared tool(s) and executables (interactive if omitted)
+    #[clap(long, value_name = "TOOL")]
+    pub delete_tool: Option<Option<String>>,
+    /// List all declared tools (functions)
+    #[clap(long)]
+    pub list_tools: bool,
+
     // ---- RAG Options ----
     /// Start a RAG (interactive if omitted)
     #[clap(long, value_name = "RAG")]
     pub rag: Option<Option<String>>,
+    /// Create a new RAG knowledge base via interactive wizard
+    #[clap(long, value_name = "RAG")]
+    pub add_rag: Option<Option<String>>,
+    /// Non-interactively initialize a RAG index from `--file` paths
+    #[clap(long)]
+    pub init_rag: bool,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,
@@ -147,7 +179,7 @@ pub struct Cli {
     /// Interactive config center or `help|preset|save-preset|delete-preset|list|get|set|unset`
     #[clap(long, value_name = "ARGS", num_args = 0..=4)]
     pub config: Option<Vec<String>>,
-    /// Built-in zero-doc handbook (optional topic: quickstart, providers, config, repl, workflows, all)
+    /// Built-in zero-doc handbook (optional topic: quickstart, providers, config, repl, rag, agent, macro, tools, workflows, all)
     #[clap(long, value_name = "TOPIC")]
     pub guide: Option<Option<String>>,
     /// Diagnose config.yaml syntax, model connectivity, env overrides & external dependencies
@@ -186,6 +218,9 @@ pub struct Cli {
     /// Serve the LLM API and WebAPP
     #[clap(long, value_name = "ADDRESS")]
     pub serve: Option<Option<String>>,
+    /// Optional Bearer API key required by --serve /v1/* endpoints
+    #[clap(long, value_name = "KEY")]
+    pub serve_api_key: Option<String>,
 
     /// Internal interactive fuzzy picker for shell completion
     #[clap(long, hide = true, value_names = ["KIND", "QUERY"], num_args = 1..=2, allow_hyphen_values = true)]
@@ -206,6 +241,10 @@ impl Cli {
     pub fn localized_command() -> Command {
         let mut cmd = Self::command()
             .about(tr("All-in-one LLM CLI Tool", "全功能大语言模型命令行工具"))
+            .override_usage(tr(
+                "aichat-lg [OPTIONS] [TEXT]...",
+                "aichat-lg [选项] [输入文本]...",
+            ))
             .arg(
                 Arg::new("help")
                     .short('h')
@@ -223,12 +262,17 @@ impl Cli {
                     .help_heading(tr("General Options", "通用选项"))
                     .help(tr("Print version", "显示版本信息")),
             );
+        if is_zh() {
+            cmd =
+                cmd.help_template("{about-with-newline}\n用法：{usage}\n\n{all-args}{after-help}");
+        }
 
         let model_h = ("Model Options", "模型选项");
         let provider_h = ("Provider Options", "供应商选项");
         let session_h = ("Session Options", "会话选项");
         let role_h = ("Role Options", "角色选项");
         let agent_h = ("Agent Options", "智能体选项");
+        let tool_h = ("Tool Options", "工具调用选项");
         let rag_h = ("RAG Options", "RAG 知识库选项");
         let macro_h = ("Macro Options", "宏选项");
         let general_h = ("General Options", "通用选项");
@@ -386,8 +430,14 @@ impl Cli {
             (
                 "agent",
                 agent_h,
-                "Start an agent (interactive if omitted)",
-                "启动智能体 (Agent)，未指定则交互选择",
+                "Start an agent (interactive if omitted; guides creation if none exist)",
+                "启动智能体 (Agent)，未指定则交互选择（暂无时引导新建）",
+            ),
+            (
+                "add_agent",
+                agent_h,
+                "Create a new agent via interactive wizard (name, instructions, starters, docs)",
+                "向导式创建新智能体（配置名称、提示词、开场白、变量与关联文档）",
             ),
             (
                 "agent_variable",
@@ -402,10 +452,16 @@ impl Cli {
                 "交互式编辑智能体独立配置文件 (config.yaml)，未指定则交互选择",
             ),
             (
+                "delete_agent",
+                agent_h,
+                "Delete agent definition(s) (and optionally their data; interactive if omitted)",
+                "删除智能体定义（并可选清理其数据），未指定则交互选择",
+            ),
+            (
                 "delete_agent_data",
                 agent_h,
-                "Delete agent data (interactive if omitted)",
-                "删除智能体数据，未指定则交互选择",
+                "Delete agent runtime data only (sessions/RAG/config; interactive if omitted)",
+                "仅删除智能体运行数据（会话/RAG/配置），未指定则交互选择",
             ),
             (
                 "list_agents",
@@ -413,12 +469,61 @@ impl Cli {
                 "List all agents",
                 "列出所有智能体",
             ),
+            // Tool / Function Calling
+            (
+                "use_tools",
+                tool_h,
+                "Enable tool(s) or aliases for this run (e.g. `all` or `tool1,tool2`; interactive if omitted; alias: --tools)",
+                "本次对话启用指定工具或别名（如 `all`、`tool1,tool2`；省略则交互勾选，别名：--tools）",
+            ),
+            (
+                "add_tool",
+                tool_h,
+                "Create a tool: define parameters -> generate functions.json & chosen script skeleton (py/ps1/cmd/sh) in functions/bin/",
+                "创建工具：填写参数并选择骨架类型（py/ps1/cmd/sh），自动生成 functions.json 与单文件脚本骨架",
+            ),
+            (
+                "update_tool",
+                tool_h,
+                "Edit a tool's script/description/functions.json, or regenerate its skeleton from functions.json",
+                "编辑工具脚本/描述/functions.json，或根据 functions.json 重新生成脚本骨架",
+            ),
+            (
+                "test_tool",
+                tool_h,
+                "Run and test a declared tool locally (0 tokens)",
+                "本地直接测试运行已声明的工具（不消耗 Token）",
+            ),
+            (
+                "delete_tool",
+                tool_h,
+                "Delete declared tool(s) and their executable scripts (interactive if omitted)",
+                "删除已声明的工具及其脚本文件，未指定则交互选择",
+            ),
+            (
+                "list_tools",
+                tool_h,
+                "List all declared tools",
+                "列出所有已声明的工具名称",
+            ),
             // RAG
             (
                 "rag",
                 rag_h,
-                "Start a RAG (interactive if omitted)",
-                "启用 RAG 知识库，未指定则交互选择",
+                "Start a RAG (interactive picker / quick-create if omitted)",
+                "启用 RAG 知识库，未指定则交互选择或引导新建",
+            ),
+            (
+                "add_rag",
+                rag_h,
+                "Create a new RAG knowledge base via interactive wizard",
+                "向导式创建新的 RAG 知识库（选嵌入/重排模型、分块与文档）",
+            ),
+            (
+                "init_rag",
+                rag_h,
+                "Non-interactively initialize the RAG specified by --rag using --file paths",
+                "非交互模式初始化 --rag 指定的知识库（配合 --file 指定文档路径）",
             ),
             (
                 "rebuild_rag",
@@ -479,8 +584,8 @@ impl Cli {
             (
                 "guide",
                 general_h,
-                "Show built-in quick guide & recommendations (topics: quickstart, providers, config, repl, workflows, all)",
-                "查看内置免查文档速查指南与推荐配置（可选主题：quickstart、providers、config、repl、workflows、all）",
+                "Show built-in quick guide (topics: quickstart, providers, config, repl, rag, agent, macro, tools, workflows, all)",
+                "查看内置免查文档速查指南（主题：quickstart、providers、config、repl、rag、agent、macro、tools、workflows、all）",
             ),
             (
                 "doctor",
@@ -553,6 +658,12 @@ impl Cli {
                 general_h,
                 "Serve the LLM API and WebAPP",
                 "启动兼容 LLM API 服务与 Web 界面",
+            ),
+            (
+                "serve_api_key",
+                general_h,
+                "Bearer API key required for --serve /v1/* endpoints (or AICHAT_LG_SERVE_API_KEY)",
+                "为 --serve 的 /v1/* 接口启用 Bearer API Key 鉴权（也可设 AICHAT_LG_SERVE_API_KEY）",
             ),
             ("text", general_h, "Input text", "输入文本内容"),
         ];

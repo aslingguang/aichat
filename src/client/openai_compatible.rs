@@ -1,7 +1,7 @@
 use super::openai::*;
 use super::*;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -120,7 +120,14 @@ fn get_api_base_ext(self_: &OpenAICompatibleClient) -> Result<String> {
 pub async fn generic_rerank(builder: RequestBuilder, _model: &Model) -> Result<RerankOutput> {
     let res = builder.send().await?;
     let status = res.status();
-    let mut data: Value = res.json().await?;
+    let text = res.text().await?;
+    let mut data: Value = serde_json::from_str(&text).with_context(|| {
+        format!(
+            "Invalid rerank response (status: {}): {}",
+            status.as_u16(),
+            text.chars().take(200).collect::<String>()
+        )
+    })?;
     if !status.is_success() {
         catch_error(&data, status.as_u16())?;
     }
@@ -129,6 +136,17 @@ pub async fn generic_rerank(builder: RequestBuilder, _model: &Model) -> Result<R
             if let Some(value) = data_obj.remove("data") {
                 data_obj.insert("results".to_string(), value);
             }
+        }
+    }
+    // Some local servers (e.g. LM Studio) return HTTP 200 with an `error` payload for unsupported /v1/rerank
+    if data.get("results").is_none() {
+        if let Some(err_val) = data.get("error") {
+            let err_msg = err_val
+                .as_str()
+                .or_else(|| err_val.get("message").and_then(|v| v.as_str()))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| err_val.to_string());
+            bail!("Rerank endpoint unsupported or returned error: {err_msg}");
         }
     }
     let res_body: GenericRerankResBody =

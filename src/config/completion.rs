@@ -8,6 +8,7 @@ pub enum CompletionOutcome {
     Picker { kind: String },
     List { items: Vec<(String, String)> },
     Files,
+    Empty,
     None,
 }
 
@@ -16,6 +17,9 @@ impl CompletionOutcome {
         match self {
             CompletionOutcome::Picker { kind } => format!("picker:{kind}\n"),
             CompletionOutcome::List { items } => {
+                if items.is_empty() {
+                    return String::from("empty\n");
+                }
                 let mut out = String::from("list\n");
                 for (val, desc) in items {
                     let clean_desc = desc.replace(['\r', '\n', '\t'], " ");
@@ -24,6 +28,7 @@ impl CompletionOutcome {
                 out
             }
             CompletionOutcome::Files => String::from("files\n"),
+            CompletionOutcome::Empty => String::from("empty\n"),
             CompletionOutcome::None => String::new(),
         }
     }
@@ -54,6 +59,8 @@ fn is_standalone_flag(tok: &str) -> bool {
             | "--list-sessions"
             | "--list-roles"
             | "--list-agents"
+            | "--list-tools"
+            | "--init-rag"
             | "--rebuild-rag"
             | "--list-rags"
             | "--list-macros"
@@ -94,9 +101,18 @@ fn flag_max_args(flag: &str) -> Option<usize> {
         | "--delete-role"
         | "-a"
         | "--agent"
+        | "--add-agent"
         | "--update-agent-config"
+        | "--delete-agent"
         | "--delete-agent-data"
+        | "--use-tools"
+        | "--tools"
+        | "--add-tool"
+        | "--update-tool"
+        | "--test-tool"
+        | "--delete-tool"
         | "--rag"
+        | "--add-rag"
         | "--delete-rag"
         | "--macro"
         | "--add-macro"
@@ -107,7 +123,8 @@ fn flag_max_args(flag: &str) -> Option<usize> {
         | "--set-language"
         | "--completions"
         | "--prompt"
-        | "--serve" => Some(1),
+        | "--serve"
+        | "--serve-api-key" => Some(1),
         "-f" | "--file" => Some(usize::MAX),
         "--add-role" | "--agent-variable" => Some(2),
         "--config" => Some(4),
@@ -168,69 +185,201 @@ pub fn resolve_cli_completion(
     let force_picker = !for_plain_list && picker_mode == "always";
 
     match flag {
-        "-m" | "--model" | "--set-default-model" | "--update-model" | "--delete-model" => {
-            if allow_picker {
+        "-m" | "--model" | "--set-default-model" => {
+            let models = list_models(config, ModelType::Chat);
+            if models.is_empty() {
+                CompletionOutcome::Empty
+            } else if allow_picker {
                 CompletionOutcome::Picker {
                     kind: "model".into(),
                 }
             } else {
-                let items = list_models(config, ModelType::Chat)
+                let items = models
                     .into_iter()
                     .map(|m| (m.id(), m.description()))
                     .collect();
                 CompletionOutcome::List { items }
             }
         }
+        "--update-model" | "--delete-model" => {
+            let models = list_all_models(config);
+            if models.is_empty() {
+                CompletionOutcome::Empty
+            } else if allow_picker {
+                CompletionOutcome::Picker {
+                    kind: "all-model".into(),
+                }
+            } else {
+                let items = models
+                    .into_iter()
+                    .map(|m| (m.id(), format!("[{}] {}", m.model_type(), m.description())))
+                    .collect();
+                CompletionOutcome::List { items }
+            }
+        }
         "-s" | "--session" | "--update-session" | "--delete-session" => {
-            if allow_picker {
+            let sessions = config.list_all_session_names();
+            if sessions.is_empty() {
+                CompletionOutcome::Empty
+            } else if allow_picker {
                 CompletionOutcome::Picker {
                     kind: "session".into(),
                 }
             } else {
-                let items = config
-                    .list_sessions()
-                    .into_iter()
-                    .map(|s| (s, String::new()))
-                    .collect();
+                let items = sessions.into_iter().map(|s| (s, String::new())).collect();
                 CompletionOutcome::List { items }
             }
         }
-        "-r" | "--role" | "--update-role" | "--delete-role" => {
-            if allow_picker {
+        "-r" | "--role" => {
+            let roles = Config::list_roles(true);
+            if roles.is_empty() {
+                CompletionOutcome::Empty
+            } else if allow_picker {
                 CompletionOutcome::Picker {
                     kind: "role".into(),
                 }
             } else {
-                let items = Config::list_roles(true)
-                    .into_iter()
-                    .map(|r| (r, String::new()))
-                    .collect();
+                let items = roles.into_iter().map(|r| (r, String::new())).collect();
                 CompletionOutcome::List { items }
             }
         }
-        "-a" | "--agent" | "--update-agent-config" | "--delete-agent-data" => {
-            if allow_picker {
+        "--update-role" | "--delete-role" => {
+            let roles = Config::list_roles(false);
+            if roles.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && roles.len() > 6) {
+                CompletionOutcome::Picker {
+                    kind: "custom-role".into(),
+                }
+            } else {
+                let items = roles.into_iter().map(|r| (r, String::new())).collect();
+                CompletionOutcome::List { items }
+            }
+        }
+        "-a" | "--agent" | "--update-agent-config" | "--delete-agent" => {
+            let agents = list_agents();
+            if agents.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && agents.len() > 6) {
                 CompletionOutcome::Picker {
                     kind: "agent".into(),
                 }
             } else {
-                let items = list_agents()
-                    .into_iter()
-                    .map(|a| (a, String::new()))
+                let items = agents.into_iter().map(|a| (a, String::new())).collect();
+                CompletionOutcome::List { items }
+            }
+        }
+        "--delete-agent-data" => {
+            let mut dirs = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(Config::agents_data_dir()) {
+                for entry in rd.flatten() {
+                    if entry.path().is_dir() {
+                        dirs.push(entry.file_name().to_string_lossy().to_string());
+                    }
+                }
+            }
+            dirs.sort_unstable();
+            if dirs.is_empty() {
+                CompletionOutcome::Empty
+            } else {
+                CompletionOutcome::List {
+                    items: dirs.into_iter().map(|d| (d, String::new())).collect(),
+                }
+            }
+        }
+        "--agent-variable" => {
+            if sub_args.is_empty() {
+                let mut agent_name: Option<&str> = None;
+                let mut i = 0;
+                while i + 1 < prev_words.len() {
+                    if prev_words[i] == "-a" || prev_words[i] == "--agent" {
+                        agent_name = Some(prev_words[i + 1].as_str());
+                    }
+                    i += 1;
+                }
+                if let Some(name) = agent_name {
+                    let vars = complete_agent_variables(name);
+                    if !vars.is_empty() {
+                        return CompletionOutcome::List {
+                            items: vars
+                                .into_iter()
+                                .map(|(k, d)| (k, d.unwrap_or_default()))
+                                .collect(),
+                        };
+                    }
+                }
+            }
+            CompletionOutcome::Empty
+        }
+        "--use-tools" | "--tools" => {
+            let mut items = vec![
+                (
+                    "all".into(),
+                    tr("Enable all declared tools", "启用全部已声明工具").into(),
+                ),
+                ("null".into(), tr("Disable tools", "关闭工具调用").into()),
+            ];
+            for (alias, targets) in &config.mapping_tools {
+                items.push((
+                    alias.clone(),
+                    format!("[{}] {targets}", tr("alias", "别名")),
+                ));
+            }
+            for d in config.functions.declarations() {
+                let desc = d
+                    .description
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                items.push((d.name.clone(), desc));
+            }
+            if force_picker || (allow_picker && items.len() > 8) {
+                CompletionOutcome::Picker {
+                    kind: "tool".into(),
+                }
+            } else {
+                CompletionOutcome::List { items }
+            }
+        }
+        "--add-tool" => CompletionOutcome::Empty,
+        "--update-tool" | "--test-tool" | "--delete-tool" => {
+            let decls = config.functions.declarations();
+            if decls.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && decls.len() > 6) {
+                CompletionOutcome::Picker {
+                    kind: "tool".into(),
+                }
+            } else {
+                let items = decls
+                    .iter()
+                    .map(|d| {
+                        (
+                            d.name.clone(),
+                            d.description
+                                .lines()
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string(),
+                        )
+                    })
                     .collect();
                 CompletionOutcome::List { items }
             }
         }
         "--update-models" | "--update-provider" | "--delete-provider" => {
-            if allow_picker {
+            let providers = list_client_names(config);
+            if providers.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && providers.len() > 6) {
                 CompletionOutcome::Picker {
                     kind: "provider".into(),
                 }
             } else {
-                let items = list_client_names(config)
-                    .into_iter()
-                    .map(|p| (p, String::new()))
-                    .collect();
+                let items = providers.into_iter().map(|p| (p, String::new())).collect();
                 CompletionOutcome::List { items }
             }
         }
@@ -248,25 +397,33 @@ pub fn resolve_cli_completion(
             }
         }
         "--rag" | "--delete-rag" => {
-            if allow_picker {
+            let rags = Config::list_rags();
+            if rags.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && rags.len() > 6) {
                 CompletionOutcome::Picker { kind: "rag".into() }
             } else {
-                let items = Config::list_rags()
-                    .into_iter()
-                    .map(|r| (r, String::new()))
-                    .collect();
+                let items = rags.into_iter().map(|r| (r, String::new())).collect();
                 CompletionOutcome::List { items }
             }
         }
         "--macro" | "--update-macro" | "--delete-macro" => {
-            if allow_picker {
+            let macros = Config::list_macros();
+            if macros.is_empty() {
+                CompletionOutcome::Empty
+            } else if force_picker || (allow_picker && macros.len() > 6) {
                 CompletionOutcome::Picker {
                     kind: "macro".into(),
                 }
             } else {
-                let items = Config::list_macros()
+                let items = macros
                     .into_iter()
-                    .map(|m| (m, String::new()))
+                    .map(|m| {
+                        let desc = Config::load_macro(&m)
+                            .map(|mc| mc.usage(&m))
+                            .unwrap_or_default();
+                        (m, desc)
+                    })
                     .collect();
                 CompletionOutcome::List { items }
             }
@@ -327,10 +484,42 @@ pub fn resolve_cli_completion(
                             tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令").into(),
                         ),
                         (
+                            "rag".into(),
+                            tr(
+                                "RAG knowledge base walkthrough & reranker guide",
+                                "RAG 知识库上手教程与 Reranker 说明",
+                            )
+                            .into(),
+                        ),
+                        (
+                            "agent".into(),
+                            tr(
+                                "AI Agent walkthrough (create, configure, run)",
+                                "智能体 (Agent) 创建、配置与使用教程",
+                            )
+                            .into(),
+                        ),
+                        (
+                            "macro".into(),
+                            tr(
+                                "Macro workflow walkthrough & examples",
+                                "宏 (Macro) 工作流创建与复用示例",
+                            )
+                            .into(),
+                        ),
+                        (
+                            "tools".into(),
+                            tr(
+                                "Function calling & tools config guide (functions.json + functions/bin/)",
+                                "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                            )
+                            .into(),
+                        ),
+                        (
                             "workflows".into(),
                             tr(
-                                "Roles, sessions, RAG, macros & agents",
-                                "角色、会话、RAG、宏与智能体",
+                                "Roles, sessions, RAG, macros & agents overview",
+                                "角色、会话、RAG、宏与智能体对比总览",
                             )
                             .into(),
                         ),
@@ -342,7 +531,9 @@ pub fn resolve_cli_completion(
                 }
             }
         }
-        "-f" | "--file" | "--prompt" => CompletionOutcome::Files,
+        "-f" | "--file" => CompletionOutcome::Files,
+        "--prompt" | "--add-agent" | "--add-rag" | "--add-macro" | "--add-role" | "--serve"
+        | "--serve-api-key" => CompletionOutcome::Empty,
         "--config" => {
             resolve_config_sub_completion(config, sub_args, cur_word, allow_picker, force_picker)
         }
@@ -830,10 +1021,38 @@ pub fn build_extra_picker_items(
                     tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令"),
                 ),
                 (
+                    "rag",
+                    tr(
+                        "RAG knowledge base walkthrough & reranker guide",
+                        "RAG 知识库上手教程与 Reranker 说明",
+                    ),
+                ),
+                (
+                    "agent",
+                    tr(
+                        "AI Agent walkthrough (create, configure, run)",
+                        "智能体 (Agent) 创建、配置与使用教程",
+                    ),
+                ),
+                (
+                    "macro",
+                    tr(
+                        "Macro workflow walkthrough & examples",
+                        "宏 (Macro) 工作流创建与复用示例",
+                    ),
+                ),
+                (
+                    "tools",
+                    tr(
+                        "Function calling & tools config guide (functions.json + functions/bin/)",
+                        "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                    ),
+                ),
+                (
                     "workflows",
                     tr(
-                        "Roles, sessions, RAG, macros & agents",
-                        "角色、会话、RAG、宏与智能体",
+                        "Roles, sessions, RAG, macros & agents overview",
+                        "角色、会话、RAG、宏与智能体对比总览",
                     ),
                 ),
                 ("all", tr("Complete built-in handbook", "完整内置指南")),

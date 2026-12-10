@@ -33,13 +33,26 @@ complete -c aichat-lg -l list-roles -d 'List all roles'
 
 # Agent options
 complete -c aichat-lg -s a -l agent -x -a "(aichat-lg --list-agents)" -d 'Start an agent'
+complete -c aichat-lg -l add-agent -d 'Create a new agent via interactive wizard'
 complete -c aichat-lg -l agent-variable -d 'Set agent variables'
 complete -c aichat-lg -l update-agent-config -x -a "(aichat-lg --list-agents)" -d 'Update agent config.yaml'
+complete -c aichat-lg -l delete-agent -x -a "(aichat-lg --list-agents)" -d 'Delete agent definition(s)'
 complete -c aichat-lg -l delete-agent-data -x -a "(aichat-lg --list-agents)" -d 'Delete agent data'
 complete -c aichat-lg -l list-agents -d 'List all agents'
 
+# Tool options
+complete -c aichat-lg -l use-tools -x -a "all null (aichat-lg --list-tools)" -d 'Enable tool(s) or aliases for this run'
+complete -c aichat-lg -l tools -x -a "all null (aichat-lg --list-tools)" -d 'Alias for --use-tools'
+complete -c aichat-lg -l add-tool -d 'Generate functions.json entry and single executable skeleton in functions/bin/'
+complete -c aichat-lg -l update-tool -x -a "(aichat-lg --list-tools)" -d 'Edit tool script/description/functions.json or regenerate skeleton'
+complete -c aichat-lg -l test-tool -x -a "(aichat-lg --list-tools)" -d 'Test a declared tool locally (0 tokens)'
+complete -c aichat-lg -l delete-tool -x -a "(aichat-lg --list-tools)" -d 'Delete declared tool(s)'
+complete -c aichat-lg -l list-tools -d 'List all declared tools'
+
 # RAG options
 complete -c aichat-lg -l rag -x -a "(aichat-lg --list-rags)" -d 'Start a RAG'
+complete -c aichat-lg -l add-rag -d 'Create a new RAG knowledge base via interactive wizard'
+complete -c aichat-lg -l init-rag -d 'Non-interactively initialize a RAG index from --file paths'
 complete -c aichat-lg -l rebuild-rag -d 'Rebuild the RAG to sync document changes'
 complete -c aichat-lg -l delete-rag -x -a "(aichat-lg --list-rags)" -d 'Delete RAG(s)'
 complete -c aichat-lg -l list-rags -d 'List all RAGs'
@@ -61,7 +74,7 @@ end
 
 # Language & General options
 complete -c aichat-lg -l config -x -a "(__aichat_lg_dynamic_complete)" -d 'Interactive config center or help/preset/save-preset/delete-preset/list/get/set/unset'
-complete -c aichat-lg -l guide -x -a "quickstart providers config repl workflows all" -d 'Built-in zero-doc quick guide & recommendations'
+complete -c aichat-lg -l guide -x -a "quickstart providers config repl rag agent macro tools workflows all" -d 'Built-in zero-doc quick guide & recommendations'
 complete -c aichat-lg -l doctor -d 'Diagnose config.yaml syntax, model connectivity, env overrides & external tools'
 complete -c aichat-lg -l language -x -a "en zh auto" -d 'Temporarily set display language'
 complete -c aichat-lg -l set-language -x -a "en zh auto" -d 'Set and save default display language'
@@ -74,5 +87,6 @@ complete -c aichat-lg -s S -l no-stream -d 'Turn off stream mode'
 complete -c aichat-lg -l dry-run -d 'Display the message without sending it'
 complete -c aichat-lg -l info -d 'Display information'
 complete -c aichat-lg -l serve -d 'Serve the LLM API and WebAPP'
+complete -c aichat-lg -l serve-api-key -d 'Bearer API key required for --serve /v1/* endpoints'
 complete -c aichat-lg -s h -l help -d 'Print help'
 complete -c aichat-lg -s V -l version -d 'Print version'

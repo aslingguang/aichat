@@ -2,16 +2,16 @@ use super::input::*;
 use super::*;
 
 use crate::client::{Message, MessageContent, MessageRole};
-use crate::i18n::tr;
+use crate::i18n::{localized_confirm, tr};
 use crate::render::MarkdownRender;
 
 use anyhow::{bail, Context, Result};
 use fancy_regex::Regex;
-use inquire::{validator::Validation, Confirm, Text};
+use inquire::{validator::Validation, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs::{read_to_string, write};
+use std::fs::read_to_string;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -396,18 +396,23 @@ impl Session {
                 if !is_repl {
                     return Ok(());
                 }
-                let ans = Confirm::new("Save session?").with_default(false).prompt()?;
+                let ans =
+                    localized_confirm(tr("Save session?", "是否保存当前会话？"), false).prompt()?;
                 if !ans {
                     return Ok(());
                 }
                 if session_name == TEMP_SESSION_NAME {
-                    session_name = Text::new("Session name:")
+                    session_name = Text::new(tr("Session name:", "会话名称："))
                         .with_validator(|input: &str| {
                             let input = input.trim();
                             if input.is_empty() {
-                                Ok(Validation::Invalid("This name is required".into()))
+                                Ok(Validation::Invalid(
+                                    tr("This name is required", "名称不能为空").into(),
+                                ))
                             } else if input == TEMP_SESSION_NAME {
-                                Ok(Validation::Invalid("This name is reserved".into()))
+                                Ok(Validation::Invalid(
+                                    tr("This name is reserved", "该名称为保留名称").into(),
+                                ))
                             } else {
                                 Ok(Validation::Valid)
                             }
@@ -439,7 +444,7 @@ impl Session {
 
         let content = serde_yaml::to_string(&self)
             .with_context(|| format!("Failed to serde session '{}'", self.name))?;
-        write(session_path, content).with_context(|| {
+        write_file_atomic(session_path, content.as_bytes(), false).with_context(|| {
             format!(
                 "Failed to write session '{}' to '{}'",
                 self.name,
@@ -448,7 +453,11 @@ impl Session {
         })?;
 
         if is_repl {
-            println!("✓ Saved the session to '{}'.", session_path.display());
+            println!(
+                "✓ {} '{}'.",
+                tr("Saved the session to", "已保存会话到"),
+                session_path.display()
+            );
         }
 
         if self.name() != session_name {
@@ -462,7 +471,13 @@ impl Session {
 
     pub fn guard_empty(&self) -> Result<()> {
         if !self.is_empty() {
-            bail!("Cannot perform this operation because the session has messages, please `.empty session` first.");
+            bail!(
+                "{}",
+                tr(
+                    "Cannot perform this operation because the session has messages, please `.empty session` first.",
+                    "当前会话已有消息，无法执行该操作，请先运行 `.empty session` 清空会话。"
+                )
+            );
         }
         Ok(())
     }

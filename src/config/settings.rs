@@ -377,6 +377,16 @@ pub const CONFIG_SPECS: &[ConfigSpec] = &[
         rebuild_editor: false,
     },
     ConfigSpec {
+        key: "rag_min_score",
+        group: ConfigGroup::Rag,
+        kind: ConfigValueKind::Float,
+        nullable: false,
+        desc_en: "Minimum similarity/BM25 score threshold for RAG hits (default: 0.0)",
+        desc_zh: "RAG 检索最低相似度/得分过滤阈值（默认 0.0）",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
         key: "rag_chunk_size",
         group: ConfigGroup::Rag,
         kind: ConfigValueKind::Usize,
@@ -428,6 +438,56 @@ pub const CONFIG_SPECS: &[ConfigSpec] = &[
         rebuild_editor: false,
     },
     ConfigSpec {
+        key: "max_tool_rounds",
+        group: ConfigGroup::Tools,
+        kind: ConfigValueKind::Usize,
+        nullable: false,
+        desc_en: "Maximum tool-calling recursion rounds per turn (0 = unlimited, default: 8)",
+        desc_zh: "单轮对话最大工具调用递归次数（0 表示不限，默认 8）",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "tool_timeout",
+        group: ConfigGroup::Tools,
+        kind: ConfigValueKind::Usize,
+        nullable: false,
+        desc_en: "Per-tool execution timeout in seconds (0 = no timeout, default: 60)",
+        desc_zh: "单个工具执行超时秒数（0 表示不超时，默认 60）",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "tool_error_feedback",
+        group: ConfigGroup::Tools,
+        kind: ConfigValueKind::Bool,
+        nullable: false,
+        desc_en: "Feed tool errors back to the model for self-correction instead of aborting",
+        desc_zh: "工具执行失败时将错误信息回灌模型自纠，而非中断对话",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "tool_fallback_stdout",
+        group: ConfigGroup::Tools,
+        kind: ConfigValueKind::Bool,
+        nullable: false,
+        desc_en: "Fallback to tool stdout when $LLM_OUTPUT file is empty or absent",
+        desc_zh: "$LLM_OUTPUT 未写入时回退读取工具标准输出 (stdout)",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "tool_concurrency",
+        group: ConfigGroup::Tools,
+        kind: ConfigValueKind::Usize,
+        nullable: false,
+        desc_en: "Max concurrent tool calls when model returns multiple calls (default: 4)",
+        desc_zh: "模型单次返回多个工具调用时的最大并发数（默认 4）",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
         key: "mapping_tools",
         group: ConfigGroup::Tools,
         kind: ConfigValueKind::Map,
@@ -475,6 +535,26 @@ pub const CONFIG_SPECS: &[ConfigSpec] = &[
         nullable: true,
         desc_en: "Remote models.yaml URL for --sync-models",
         desc_zh: "--sync-models 拉取远端 models.yaml 的 URL",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "retry_limit",
+        group: ConfigGroup::Misc,
+        kind: ConfigValueKind::Usize,
+        nullable: false,
+        desc_en: "Transient API error retry count (429/5xx, default: 2)",
+        desc_zh: "瞬态网络/限流错误 (429/5xx) 自动重试次数（默认 2）",
+        runtime_supported: true,
+        rebuild_editor: false,
+    },
+    ConfigSpec {
+        key: "show_usage",
+        group: ConfigGroup::Misc,
+        kind: ConfigValueKind::Bool,
+        nullable: false,
+        desc_en: "Display token usage and generation speed (tok/s) after each reply",
+        desc_zh: "每轮回复后显示 Token 用量与生成速率 (tok/s)",
         runtime_supported: true,
         rebuild_editor: false,
     },
@@ -546,6 +626,7 @@ impl Config {
             "rag_embedding_model" => format_option_value(&self.rag_embedding_model),
             "rag_reranker_model" => format_option_value(&rag_reranker_model),
             "rag_top_k" => rag_top_k.to_string(),
+            "rag_min_score" => self.rag_min_score.to_string(),
             "rag_chunk_size" => format_option_value(&self.rag_chunk_size),
             "rag_chunk_overlap" => format_option_value(&self.rag_chunk_overlap),
             "rag_template" => match &self.rag_template {
@@ -562,6 +643,11 @@ impl Config {
             },
             "function_calling" => self.function_calling.to_string(),
             "use_tools" => format_option_value(&role.use_tools()),
+            "max_tool_rounds" => self.max_tool_rounds.to_string(),
+            "tool_timeout" => self.tool_timeout.to_string(),
+            "tool_error_feedback" => self.tool_error_feedback.to_string(),
+            "tool_fallback_stdout" => self.tool_fallback_stdout.to_string(),
+            "tool_concurrency" => self.tool_concurrency.to_string(),
             "mapping_tools" => {
                 if self.mapping_tools.is_empty() {
                     "{}".into()
@@ -587,6 +673,8 @@ impl Config {
                 .unwrap_or_else(|| format!("{SYNC_MODELS_URL} (default)")),
             "multi_level_completion" => self.multi_level_completion.to_string(),
             "completion_picker" => self.completion_picker.clone(),
+            "retry_limit" => self.retry_limit.to_string(),
+            "show_usage" => self.show_usage.to_string(),
             _ => return None,
         };
         Some(val)
@@ -622,14 +710,22 @@ impl Config {
             "rag_embedding_model" => format_option_value(&self.rag_embedding_model),
             "rag_reranker_model" => format_option_value(&self.rag_reranker_model),
             "rag_top_k" => self.rag_top_k.to_string(),
+            "rag_min_score" => self.rag_min_score.to_string(),
             "rag_chunk_size" => format_option_value(&self.rag_chunk_size),
             "rag_chunk_overlap" => format_option_value(&self.rag_chunk_overlap),
             "rag_template" => format_option_value(&self.rag_template),
             "function_calling" => self.function_calling.to_string(),
             "use_tools" => format_option_value(&self.use_tools),
+            "max_tool_rounds" => self.max_tool_rounds.to_string(),
+            "tool_timeout" => self.tool_timeout.to_string(),
+            "tool_error_feedback" => self.tool_error_feedback.to_string(),
+            "tool_fallback_stdout" => self.tool_fallback_stdout.to_string(),
+            "tool_concurrency" => self.tool_concurrency.to_string(),
             "serve_addr" => format_option_value(&self.serve_addr),
             "user_agent" => format_option_value(&self.user_agent),
             "sync_models_url" => format_option_value(&self.sync_models_url),
+            "retry_limit" => self.retry_limit.to_string(),
+            "show_usage" => self.show_usage.to_string(),
             _ => return None,
         };
         Some(val)
@@ -948,7 +1044,7 @@ impl Config {
             );
         }
 
-        let yaml_val = validate_and_apply_runtime(config, spec, raw_value)?;
+        let yaml_val = validate_and_apply_runtime(config, spec, raw_value, persist)?;
 
         if persist {
             let config_path = Self::config_file();
@@ -1320,9 +1416,9 @@ impl Config {
         match spec.kind {
             ConfigValueKind::Bool => {
                 let default_bool = current == "true";
-                let ans = Confirm::new(&format!("{} ({}):", spec.key, spec.desc()))
-                    .with_default(default_bool)
-                    .prompt()?;
+                let ans =
+                    localized_confirm(&format!("{} ({}):", spec.key, spec.desc()), default_bool)
+                        .prompt()?;
                 Self::apply_and_persist_setting(
                     config,
                     spec.key,
@@ -1527,11 +1623,11 @@ impl Config {
                         .rag_template
                         .clone()
                         .unwrap_or_else(|| RAG_TEMPLATE.to_string());
-                    let tmp = temp_file(&format!("-config-{}-", spec.key), ".txt");
-                    std::fs::write(&tmp, &initial)?;
-                    edit_file(&editor, &tmp)?;
-                    let edited = read_to_string(&tmp)?;
-                    let _ = remove_file(&tmp);
+                    let tmp_guard =
+                        TempFileGuard::new(temp_file(&format!("-config-{}-", spec.key), ".txt"));
+                    std::fs::write(tmp_guard.path(), &initial)?;
+                    edit_file(&editor, tmp_guard.path())?;
+                    let edited = read_to_string(tmp_guard.path())?;
                     let trimmed = edited.trim();
                     if trimmed.is_empty() {
                         Self::apply_and_persist_setting(config, spec.key, "null", true)?;
@@ -1805,6 +1901,9 @@ impl Config {
             "multi_level_completion" => complete_bool(self.multi_level_completion),
             "completion_picker" => vec!["auto".into(), "always".into(), "never".into()],
             "function_calling" => complete_bool(self.function_calling),
+            "tool_error_feedback" => complete_bool(self.tool_error_feedback),
+            "tool_fallback_stdout" => complete_bool(self.tool_fallback_stdout),
+            "show_usage" => complete_bool(self.show_usage),
             "highlight" => complete_bool(self.highlight),
             "keybindings" => vec!["emacs".into(), "vi".into()],
             "theme" => vec!["dark".into(), "light".into(), "auto".into()],
@@ -1886,6 +1985,7 @@ fn validate_and_apply_runtime(
     config: &GlobalConfig,
     spec: &ConfigSpec,
     raw_value: &str,
+    persist: bool,
 ) -> Result<YamlValue> {
     let val = raw_value.trim();
     match spec.key {
@@ -2114,12 +2214,12 @@ fn validate_and_apply_runtime(
         }
         "rag_reranker_model" => {
             if is_null_str(val) {
-                Config::set_rag_reranker_model(config, None)?;
+                Config::set_rag_reranker_model(config, None, persist)?;
                 Ok(YamlValue::Null)
             } else {
                 let model = Model::retrieve_model(&config.read(), val, ModelType::Reranker)?;
                 let id = model.id();
-                Config::set_rag_reranker_model(config, Some(id.clone()))?;
+                Config::set_rag_reranker_model(config, Some(id.clone()), persist)?;
                 Ok(YamlValue::Str(id))
             }
         }
@@ -2128,8 +2228,13 @@ fn validate_and_apply_runtime(
             if n == 0 {
                 bail!("rag_top_k must be greater than 0");
             }
-            Config::set_rag_top_k(config, n)?;
+            Config::set_rag_top_k(config, n, persist)?;
             Ok(YamlValue::Int(n as i64))
+        }
+        "rag_min_score" => {
+            let f: f32 = val.parse().with_context(|| "Invalid float value")?;
+            config.write().rag_min_score = f;
+            Ok(YamlValue::Float(f as f64))
         }
         "rag_chunk_size" => {
             let parsed: Option<usize> = parse_value(val)?;
@@ -2182,6 +2287,44 @@ fn validate_and_apply_runtime(
             config.write().set_use_tools(parsed.clone());
             Ok(parsed.map(YamlValue::Str).unwrap_or(YamlValue::Null))
         }
+        "max_tool_rounds" => {
+            let n: usize = val.parse().with_context(|| "Invalid integer value")?;
+            config.write().max_tool_rounds = n;
+            Ok(YamlValue::Int(n as i64))
+        }
+        "tool_timeout" => {
+            let n: u64 = val.parse().with_context(|| "Invalid integer value")?;
+            config.write().tool_timeout = n;
+            Ok(YamlValue::Int(n as i64))
+        }
+        "tool_error_feedback" => {
+            let b = parse_strict_bool(val)?;
+            config.write().tool_error_feedback = b;
+            Ok(YamlValue::Bool(b))
+        }
+        "tool_fallback_stdout" => {
+            let b = parse_strict_bool(val)?;
+            config.write().tool_fallback_stdout = b;
+            Ok(YamlValue::Bool(b))
+        }
+        "tool_concurrency" => {
+            let n: usize = val.parse().with_context(|| "Invalid integer value")?;
+            if n == 0 {
+                bail!("tool_concurrency must be greater than 0");
+            }
+            config.write().tool_concurrency = n;
+            Ok(YamlValue::Int(n as i64))
+        }
+        "retry_limit" => {
+            let n: u32 = val.parse().with_context(|| "Invalid integer value")?;
+            config.write().retry_limit = n;
+            Ok(YamlValue::Int(n as i64))
+        }
+        "show_usage" => {
+            let b = parse_strict_bool(val)?;
+            config.write().show_usage = b;
+            Ok(YamlValue::Bool(b))
+        }
         "serve_addr" => {
             let parsed = if is_null_str(val) {
                 None
@@ -2229,13 +2372,19 @@ fn default_reset_value_str(spec: &ConfigSpec) -> &'static str {
         "stream"
         | "highlight"
         | "function_calling"
+        | "tool_error_feedback"
         | "save_shell_history"
         | "multi_level_completion" => "true",
-        "save" | "dry_run" | "wrap_code" => "false",
+        "save" | "dry_run" | "wrap_code" | "tool_fallback_stdout" | "show_usage" => "false",
         "keybindings" => "emacs",
         "completion_picker" => "auto",
         "compress_threshold" => "4000",
         "rag_top_k" => "5",
+        "rag_min_score" => "0.0",
+        "max_tool_rounds" => "8",
+        "tool_timeout" => "60",
+        "tool_concurrency" => "4",
+        "retry_limit" => "2",
         _ => "null",
     }
 }

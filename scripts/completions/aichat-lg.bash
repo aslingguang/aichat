@@ -17,7 +17,7 @@ _aichat_lg() {
 
     case "${cmd}" in
         aichat-lg)
-            opts="-m -r -s -a -e -c -f -S -h -V --model --set-default-model --update-models --update-all-models --update-model --delete-model --sync-models --list-models --add-provider --update-provider --delete-provider --list-providers --session --temp-session --ts --empty-session --save-session --update-session --delete-session --list-sessions --role --add-role --update-role --delete-role --list-roles --agent --agent-variable --update-agent-config --delete-agent-data --list-agents --rag --rebuild-rag --delete-rag --list-rags --macro --add-macro --update-macro --delete-macro --list-macros --config --guide --doctor --language --set-language --completions --prompt --file --execute --code --no-stream --dry-run --info --serve --help --version"
+            opts="-m -r -s -a -e -c -f -S -h -V --model --set-default-model --update-models --update-all-models --update-model --delete-model --sync-models --list-models --add-provider --update-provider --delete-provider --list-providers --session --temp-session --ts --empty-session --save-session --update-session --delete-session --list-sessions --role --add-role --update-role --delete-role --list-roles --agent --add-agent --agent-variable --update-agent-config --delete-agent --delete-agent-data --list-agents --use-tools --tools --add-tool --update-tool --test-tool --delete-tool --list-tools --rag --add-rag --init-rag --rebuild-rag --delete-rag --list-rags --macro --add-macro --update-macro --delete-macro --list-macros --config --guide --doctor --language --set-language --completions --prompt --file --execute --code --no-stream --dry-run --info --serve --serve-api-key --help --version"
             if [[ ${cur} == -* || ${cword} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -54,8 +54,13 @@ _aichat_lg() {
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
-                -a|--agent|--update-agent-config|--delete-agent-data)
+                -a|--agent|--update-agent-config|--delete-agent|--delete-agent-data)
                     COMPREPLY=($(compgen -W "$("$1" --list-agents)" -- "${cur}"))
+                    __ltrim_colon_completions "$cur"
+                    return 0
+                    ;;
+                --use-tools|--tools|--update-tool|--test-tool|--delete-tool)
+                    COMPREPLY=($(compgen -W "$("$1" --list-tools)" -- "${cur}"))
                     __ltrim_colon_completions "$cur"
                     return 0
                     ;;
@@ -79,7 +84,7 @@ _aichat_lg() {
                     return 0
                     ;;
                 --guide)
-                    COMPREPLY=($(compgen -W "quickstart providers config repl workflows all" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "quickstart providers config repl rag agent macro tools workflows all" -- "${cur}"))
                     return 0
                     ;;
                 --language|--set-language)

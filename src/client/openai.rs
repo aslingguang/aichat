@@ -92,9 +92,19 @@ pub async fn openai_chat_completions(
     if !status.is_success() {
         catch_error(&data, status.as_u16())?;
     }
+    check_inline_error(&data)?;
 
     debug!("non-stream-data: {data}");
     openai_extract_chat_completions(&data)
+}
+
+fn check_inline_error(data: &Value) -> Result<()> {
+    if data.get("error").is_some_and(|v| !v.is_null()) {
+        // Use status 0 so `catch_error` extracts the structured error message
+        // without injecting `status: 500` (which would trigger blind retries on engine crash).
+        catch_error(data, 0)?;
+    }
+    Ok(())
 }
 
 pub async fn openai_chat_completions_streaming(
@@ -126,6 +136,13 @@ pub async fn openai_chat_completions_streaming(
         }
         let data: Value = serde_json::from_str(&message.data)?;
         debug!("stream-data: {data}");
+        check_inline_error(&data)?;
+        if let Some(usage) = data["usage"].as_object() {
+            handler.set_usage(
+                usage.get("prompt_tokens").and_then(|v| v.as_u64()),
+                usage.get("completion_tokens").and_then(|v| v.as_u64()),
+            );
+        }
         if let Some(text) = data["choices"][0]["delta"]["content"]
             .as_str()
             .filter(|v| !v.is_empty())
@@ -241,7 +258,7 @@ pub fn openai_build_chat_completions_body(data: ChatCompletionsData, model: &Mod
             match content {
                 MessageContent::ToolCalls(MessageContentToolCalls {
                     tool_results,
-                    text: _,
+                    text,
                     sequence,
                 }) => {
                     if !sequence {
@@ -258,9 +275,17 @@ pub fn openai_build_chat_completions_body(data: ChatCompletionsData, model: &Mod
                                 })
                             })
                             .collect();
-                        let mut messages = vec![
-                            json!({ "role": MessageRole::Assistant, "tool_calls": tool_calls }),
-                        ];
+                        let cleaned = strip_think_tag(&text);
+                        let content_val = if cleaned.trim().is_empty() {
+                            Value::Null
+                        } else {
+                            Value::String(cleaned.to_string())
+                        };
+                        let mut messages = vec![json!({
+                            "role": MessageRole::Assistant,
+                            "content": content_val,
+                            "tool_calls": tool_calls,
+                        })];
                         for tool_result in tool_results {
                             messages.push(json!({
                                 "role": "tool",
@@ -270,29 +295,32 @@ pub fn openai_build_chat_completions_body(data: ChatCompletionsData, model: &Mod
                         }
                         messages
                     } else {
-                        tool_results.into_iter().flat_map(|tool_result| {
-                            vec![
-                                json!({
-                                    "role": MessageRole::Assistant,
-                                    "tool_calls": [
-                                        {
-                                            "id": tool_result.call.id,
-                                            "type": "function",
-                                            "function": {
-                                                "name": tool_result.call.name,
-                                                "arguments": tool_result.call.arguments.to_string(),
-                                            },
-                                        }
-                                    ]
-                                }),
-                                json!({
-                                    "role": "tool",
-                                    "content": tool_result.output.to_string(),
-                                    "tool_call_id": tool_result.call.id,
-                                })
-                            ]
-
-                        }).collect()
+                        tool_results
+                            .into_iter()
+                            .flat_map(|tool_result| {
+                                vec![
+                                    json!({
+                                        "role": MessageRole::Assistant,
+                                        "content": Value::Null,
+                                        "tool_calls": [
+                                            {
+                                                "id": tool_result.call.id,
+                                                "type": "function",
+                                                "function": {
+                                                    "name": tool_result.call.name,
+                                                    "arguments": tool_result.call.arguments.to_string(),
+                                                },
+                                            }
+                                        ]
+                                    }),
+                                    json!({
+                                        "role": "tool",
+                                        "content": tool_result.output.to_string(),
+                                        "tool_call_id": tool_result.call.id,
+                                    }),
+                                ]
+                            })
+                            .collect()
                     }
                 }
                 MessageContent::Text(text) if role.is_assistant() && i != messages_len - 1 => {
@@ -404,5 +432,61 @@ fn normalize_function_id(value: &str) -> Option<String> {
         None
     } else {
         Some(value.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::function::ToolResult;
+
+    #[test]
+    fn test_check_inline_error_detects_stream_errors() {
+        assert!(check_inline_error(&json!({"choices": [{"delta": {"content": "ok"}}]})).is_ok());
+        assert!(check_inline_error(&json!({"error": null})).is_ok());
+
+        let err1 = check_inline_error(&json!({
+            "error": "Engine protocol predict request failed: fetch failed"
+        }))
+        .unwrap_err();
+        assert!(err1.to_string().contains("fetch failed"));
+
+        let err2 = check_inline_error(&json!({
+            "error": {"message": "Context length exceeded", "type": "invalid_request_error"}
+        }))
+        .unwrap_err();
+        assert!(err2.to_string().contains("Context length exceeded"));
+    }
+
+    #[test]
+    fn test_openai_build_body_includes_content_for_tool_calls() {
+        let model = Model::new("lmstudio", "qwen3.8-9b");
+        let tc = MessageContentToolCalls::new(
+            vec![ToolResult::new(
+                ToolCall::new(
+                    "weather_query".into(),
+                    json!({"city": "北京"}),
+                    Some("call_1".into()),
+                ),
+                json!({"temp": -10}),
+            )],
+            String::new(),
+        );
+        let data = ChatCompletionsData {
+            messages: vec![
+                Message::new(MessageRole::User, MessageContent::Text("北京".into())),
+                Message::new(MessageRole::Assistant, MessageContent::ToolCalls(tc)),
+            ],
+            temperature: None,
+            top_p: None,
+            functions: None,
+            stream: true,
+        };
+        let body = openai_build_chat_completions_body(data, &model);
+        let assistant_msg = &body["messages"][1];
+        assert_eq!(assistant_msg["role"], "assistant");
+        assert!(assistant_msg.get("content").is_some());
+        assert!(assistant_msg["content"].is_null());
+        assert_eq!(assistant_msg["tool_calls"][0]["id"], "call_1");
     }
 }

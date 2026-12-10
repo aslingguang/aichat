@@ -179,6 +179,12 @@ async fn chat_completions_streaming(
                     function_arguments.clear();
                     function_id.clear();
                 }
+                "message-end" => {
+                    handler.set_usage(
+                        data["delta"]["usage"]["billed_units"]["input_tokens"].as_u64(),
+                        data["delta"]["usage"]["billed_units"]["output_tokens"].as_u64(),
+                    );
+                }
                 _ => {}
             }
         }

@@ -74,11 +74,23 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
             # Agent / RAG / Macro options
             [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'Start an agent (interactive if omitted)')
             [CompletionResult]::new('--agent', '--agent', [CompletionResultType]::ParameterName, 'Start an agent (interactive if omitted)')
+            [CompletionResult]::new('--add-agent', '--add-agent', [CompletionResultType]::ParameterName, 'Create a new agent via interactive wizard')
             [CompletionResult]::new('--agent-variable', '--agent-variable', [CompletionResultType]::ParameterName, 'Set agent variables')
             [CompletionResult]::new('--update-agent-config', '--update-agent-config', [CompletionResultType]::ParameterName, 'Update agent config.yaml')
-            [CompletionResult]::new('--delete-agent-data', '--delete-agent-data', [CompletionResultType]::ParameterName, 'Delete agent data')
+            [CompletionResult]::new('--delete-agent', '--delete-agent', [CompletionResultType]::ParameterName, 'Delete agent definition(s)')
+            [CompletionResult]::new('--delete-agent-data', '--delete-agent-data', [CompletionResultType]::ParameterName, 'Delete agent runtime data')
             [CompletionResult]::new('--list-agents', '--list-agents', [CompletionResultType]::ParameterName, 'List all agents')
+            # Tool options
+            [CompletionResult]::new('--use-tools', '--use-tools', [CompletionResultType]::ParameterName, 'Enable tool(s) or aliases for this run')
+            [CompletionResult]::new('--tools', '--tools', [CompletionResultType]::ParameterName, 'Alias for --use-tools')
+            [CompletionResult]::new('--add-tool', '--add-tool', [CompletionResultType]::ParameterName, 'Generate functions.json entry and single executable skeleton in functions/bin/')
+            [CompletionResult]::new('--update-tool', '--update-tool', [CompletionResultType]::ParameterName, 'Edit tool script/description/functions.json or regenerate skeleton')
+            [CompletionResult]::new('--test-tool', '--test-tool', [CompletionResultType]::ParameterName, 'Test a declared tool locally (0 tokens)')
+            [CompletionResult]::new('--delete-tool', '--delete-tool', [CompletionResultType]::ParameterName, 'Delete declared tool(s)')
+            [CompletionResult]::new('--list-tools', '--list-tools', [CompletionResultType]::ParameterName, 'List all declared tools')
             [CompletionResult]::new('--rag', '--rag', [CompletionResultType]::ParameterName, 'Start a RAG (interactive if omitted)')
+            [CompletionResult]::new('--add-rag', '--add-rag', [CompletionResultType]::ParameterName, 'Create a new RAG knowledge base via interactive wizard')
+            [CompletionResult]::new('--init-rag', '--init-rag', [CompletionResultType]::ParameterName, 'Non-interactively initialize a RAG index from --file paths')
             [CompletionResult]::new('--rebuild-rag', '--rebuild-rag', [CompletionResultType]::ParameterName, 'Rebuild the RAG index')
             [CompletionResult]::new('--delete-rag', '--delete-rag', [CompletionResultType]::ParameterName, 'Delete RAG(s)')
             [CompletionResult]::new('--list-rags', '--list-rags', [CompletionResultType]::ParameterName, 'List all RAGs')
@@ -106,6 +118,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
             [CompletionResult]::new('--dry-run', '--dry-run', [CompletionResultType]::ParameterName, 'Display the message without sending it')
             [CompletionResult]::new('--info', '--info', [CompletionResultType]::ParameterName, 'Display information')
             [CompletionResult]::new('--serve', '--serve', [CompletionResultType]::ParameterName, 'Serve the LLM API and WebAPP')
+            [CompletionResult]::new('--serve-api-key', '--serve-api-key', [CompletionResultType]::ParameterName, 'Bearer API key required for --serve /v1/* endpoints')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('-V', '-V', [CompletionResultType]::ParameterName, 'Print version')
@@ -134,7 +147,7 @@ Register-ArgumentCompleter -Native -CommandName @('aichat-lg', 'aichat-lg.exe', 
                         [CompletionResult]::new($val, $val, [CompletionResultType]::ParameterValue, $desc)
                     }
                 )
-            } elseif ($lines.Count -gt 0 -and $lines[0] -eq 'files') {
+            } elseif ($lines.Count -gt 0 -and ($lines[0] -eq 'files' -or $lines[0] -eq 'empty')) {
                 $completions = @()
             }
         }
@@ -218,7 +231,11 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
                                 $val = "`"$val`""
                             }
                             [Microsoft.PowerShell.PSConsoleReadLine]::Replace($replaceStart, $replaceLen, "$val ")
+                        } elseif ($matches.Count -eq 0) {
+                            $handled = $true
                         }
+                    } elseif ($compLines.Count -gt 0 -and $compLines[0] -eq 'empty') {
+                        $handled = $true
                     }
                 }
             }

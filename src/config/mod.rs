@@ -3,10 +3,13 @@ mod completion;
 mod doctor;
 mod guide;
 mod input;
+mod macro_cmd;
 mod manage;
+mod paths;
 mod role;
 mod session;
 mod settings;
+mod tools;
 mod yaml_edit;
 
 pub use self::agent::{complete_agent_variables, list_agents, Agent, AgentVariables};
@@ -14,6 +17,8 @@ pub use self::completion::resolve_cli_completion;
 pub use self::doctor::run_doctor;
 pub use self::guide::{print_config_help, print_guide};
 pub use self::input::Input;
+pub use self::macro_cmd::{macro_execute, Macro, MacroVariable};
+pub use self::paths::load_env_file;
 pub use self::role::{
     Role, RoleLike, CODE_ROLE, CREATE_TITLE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE,
 };
@@ -25,8 +30,11 @@ use crate::client::{
     list_all_models, list_client_names, list_client_types, list_models, ClientConfig,
     MessageContentToolCalls, Model, ModelType, ProviderModels, OPENAI_COMPATIBLE_PROVIDERS,
 };
-use crate::function::{FunctionDeclaration, Functions, ToolResult};
-use crate::i18n::{normalize_lang_setting, resolve_lang_value, set_lang, tr, Lang};
+use crate::function::{Functions, ToolResult};
+use crate::i18n::{
+    has_cli_lang_override, localized_confirm, msg_required, normalize_lang_setting,
+    resolve_lang_value, set_lang, tr, Lang,
+};
 use crate::picker::{run_picker, PickerItem, PickerOptions};
 use crate::rag::Rag;
 use crate::render::{MarkdownRender, RenderOptions};
@@ -35,7 +43,7 @@ use crate::utils::*;
 
 use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
-use inquire::{list_option::ListOption, validator::Validation, Confirm, MultiSelect, Select, Text};
+use inquire::{list_option::ListOption, validator::Validation, MultiSelect, Select, Text};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,18 +57,32 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
 };
-use syntect::highlighting::ThemeSet;
+use syntect::highlighting::{Theme, ThemeSet};
 use terminal_colorsaurus::{color_scheme, ColorScheme, QueryOptions};
 
 pub const TEMP_ROLE_NAME: &str = "%%";
 pub const TEMP_RAG_NAME: &str = "temp";
 pub const TEMP_SESSION_NAME: &str = "temp";
+pub const PICK_ACTION_NEW: &str = "__aichat_action_new__";
+pub const PICK_ACTION_TEMP: &str = "__aichat_action_temp__";
 
 /// Monokai Extended
 const DARK_THEME: &[u8] = include_bytes!("../../assets/monokai-extended.theme.bin");
 const LIGHT_THEME: &[u8] = include_bytes!("../../assets/monokai-extended-light.theme.bin");
+
+static CACHED_DARK_THEME: LazyLock<Result<Arc<Theme>, String>> = LazyLock::new(|| {
+    decode_bin::<Theme>(DARK_THEME)
+        .map(Arc::new)
+        .map_err(|err| format!("Invalid builtin dark theme: {err}"))
+});
+
+static CACHED_LIGHT_THEME: LazyLock<Result<Arc<Theme>, String>> = LazyLock::new(|| {
+    decode_bin::<Theme>(LIGHT_THEME)
+        .map(Arc::new)
+        .map_err(|err| format!("Invalid builtin light theme: {err}"))
+});
 
 const CONFIG_FILE_NAME: &str = "config.yaml";
 const ROLES_DIR_NAME: &str = "roles";
@@ -108,8 +130,6 @@ __INPUT__
 const LEFT_PROMPT: &str = "{color.green}{?session {?agent {agent}>}{session}{?role /}}{!session {?agent {agent}>}}{role}{?rag @{rag}}{color.cyan}{?session )}{!session >}{color.reset} ";
 const RIGHT_PROMPT: &str = "{color.purple}{?session {?consume_tokens {consume_tokens}({consume_percent}%)}{!consume_tokens {consume_tokens}}}{color.reset}";
 
-static EDITOR: OnceLock<Option<String>> = OnceLock::new();
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -130,6 +150,11 @@ pub struct Config {
     pub function_calling: bool,
     pub mapping_tools: IndexMap<String, String>,
     pub use_tools: Option<String>,
+    pub max_tool_rounds: usize,
+    pub tool_timeout: u64,
+    pub tool_error_feedback: bool,
+    pub tool_fallback_stdout: bool,
+    pub tool_concurrency: usize,
 
     pub repl_prelude: Option<String>,
     pub cmd_prelude: Option<String>,
@@ -143,6 +168,7 @@ pub struct Config {
     pub rag_embedding_model: Option<String>,
     pub rag_reranker_model: Option<String>,
     pub rag_top_k: usize,
+    pub rag_min_score: f32,
     pub rag_chunk_size: Option<usize>,
     pub rag_chunk_overlap: Option<usize>,
     pub rag_template: Option<String>,
@@ -162,6 +188,8 @@ pub struct Config {
     pub sync_models_url: Option<String>,
     pub multi_level_completion: bool,
     pub completion_picker: String,
+    pub retry_limit: u32,
+    pub show_usage: bool,
 
     pub clients: Vec<ClientConfig>,
 
@@ -209,6 +237,11 @@ impl Default for Config {
             function_calling: true,
             mapping_tools: Default::default(),
             use_tools: None,
+            max_tool_rounds: 8,
+            tool_timeout: 60,
+            tool_error_feedback: true,
+            tool_fallback_stdout: false,
+            tool_concurrency: 4,
 
             repl_prelude: None,
             cmd_prelude: None,
@@ -222,6 +255,7 @@ impl Default for Config {
             rag_embedding_model: None,
             rag_reranker_model: None,
             rag_top_k: 5,
+            rag_min_score: 0.0,
             rag_chunk_size: None,
             rag_chunk_overlap: None,
             rag_template: None,
@@ -240,6 +274,8 @@ impl Default for Config {
             sync_models_url: None,
             multi_level_completion: true,
             completion_picker: "auto".into(),
+            retry_limit: 2,
+            show_usage: false,
 
             clients: vec![],
 
@@ -287,10 +323,12 @@ impl Config {
 
         let setup = |config: &mut Self| -> Result<()> {
             config.load_envs();
-            if let Some(ref lang_val) = config.language {
-                match resolve_lang_value(lang_val) {
-                    Ok(lang) => set_lang(lang),
-                    Err(err) => warn!("{err}"),
+            if !has_cli_lang_override() {
+                if let Some(ref lang_val) = config.language {
+                    match resolve_lang_value(lang_val) {
+                        Ok(lang) => set_lang(lang),
+                        Err(err) => warn!("{err}"),
+                    }
                 }
             }
 
@@ -303,6 +341,16 @@ impl Config {
             config.setup_model()?;
             config.setup_document_loaders();
             config.setup_user_agent();
+            let unknown_clients = config
+                .clients
+                .iter()
+                .filter(|c| matches!(c, ClientConfig::Unknown))
+                .count();
+            if unknown_clients > 0 {
+                warn!(
+                    "Ignored {unknown_clients} unrecognized entry(s) in config.yaml `clients` (check `type` and required fields; run `aichat-lg --doctor` for details)"
+                );
+            }
             Ok(())
         };
         let ret = setup(&mut config);
@@ -310,161 +358,6 @@ impl Config {
             ret?;
         }
         Ok(config)
-    }
-
-    pub fn config_dir() -> PathBuf {
-        if let Ok(v) = env::var(get_env_name("config_dir")) {
-            PathBuf::from(v)
-        } else if let Ok(v) = env::var("XDG_CONFIG_HOME") {
-            PathBuf::from(v).join(env!("CARGO_PKG_NAME"))
-        } else {
-            let dir = dirs::config_dir().expect("No user's config directory");
-            dir.join(env!("CARGO_PKG_NAME"))
-        }
-    }
-
-    pub fn local_path(name: &str) -> PathBuf {
-        Self::config_dir().join(name)
-    }
-
-    pub fn config_file() -> PathBuf {
-        match env::var(get_env_name("config_file")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(CONFIG_FILE_NAME),
-        }
-    }
-
-    pub fn roles_dir() -> PathBuf {
-        match env::var(get_env_name("roles_dir")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(ROLES_DIR_NAME),
-        }
-    }
-
-    pub fn role_file(name: &str) -> PathBuf {
-        Self::roles_dir().join(format!("{name}.md"))
-    }
-
-    pub fn macros_dir() -> PathBuf {
-        match env::var(get_env_name("macros_dir")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(MACROS_DIR_NAME),
-        }
-    }
-
-    pub fn macro_file(name: &str) -> PathBuf {
-        Self::macros_dir().join(format!("{name}.yaml"))
-    }
-
-    pub fn presets_dir() -> PathBuf {
-        match env::var(get_env_name("presets_dir")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(PRESETS_DIR_NAME),
-        }
-    }
-
-    pub fn preset_file(name: &str) -> PathBuf {
-        Self::presets_dir().join(format!("{name}.yaml"))
-    }
-
-    pub fn env_file() -> PathBuf {
-        match env::var(get_env_name("env_file")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(ENV_FILE_NAME),
-        }
-    }
-
-    pub fn messages_file(&self) -> PathBuf {
-        match &self.agent {
-            None => match env::var(get_env_name("messages_file")) {
-                Ok(value) => PathBuf::from(value),
-                Err(_) => Self::local_path(MESSAGES_FILE_NAME),
-            },
-            Some(agent) => Self::agent_data_dir(agent.name()).join(MESSAGES_FILE_NAME),
-        }
-    }
-
-    pub fn sessions_dir(&self) -> PathBuf {
-        match &self.agent {
-            None => match env::var(get_env_name("sessions_dir")) {
-                Ok(value) => PathBuf::from(value),
-                Err(_) => Self::local_path(SESSIONS_DIR_NAME),
-            },
-            Some(agent) => Self::agent_data_dir(agent.name()).join(SESSIONS_DIR_NAME),
-        }
-    }
-
-    pub fn rags_dir() -> PathBuf {
-        match env::var(get_env_name("rags_dir")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(RAGS_DIR_NAME),
-        }
-    }
-
-    pub fn functions_dir() -> PathBuf {
-        match env::var(get_env_name("functions_dir")) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::local_path(FUNCTIONS_DIR_NAME),
-        }
-    }
-
-    pub fn functions_file() -> PathBuf {
-        Self::functions_dir().join(FUNCTIONS_FILE_NAME)
-    }
-
-    pub fn functions_bin_dir() -> PathBuf {
-        Self::functions_dir().join(FUNCTIONS_BIN_DIR_NAME)
-    }
-
-    pub fn session_file(&self, name: &str) -> PathBuf {
-        match name.split_once("/") {
-            Some((dir, name)) => self.sessions_dir().join(dir).join(format!("{name}.yaml")),
-            None => self.sessions_dir().join(format!("{name}.yaml")),
-        }
-    }
-
-    pub fn rag_file(&self, name: &str) -> PathBuf {
-        match &self.agent {
-            Some(agent) => Self::agent_rag_file(agent.name(), name),
-            None => Self::rags_dir().join(format!("{name}.yaml")),
-        }
-    }
-
-    pub fn agents_data_dir() -> PathBuf {
-        Self::local_path(AGENTS_DIR_NAME)
-    }
-
-    pub fn agent_data_dir(name: &str) -> PathBuf {
-        match env::var(format!("{}_DATA_DIR", normalize_env_name(name))) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::agents_data_dir().join(name),
-        }
-    }
-
-    pub fn agent_config_file(name: &str) -> PathBuf {
-        match env::var(format!("{}_CONFIG_FILE", normalize_env_name(name))) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::agent_data_dir(name).join(CONFIG_FILE_NAME),
-        }
-    }
-
-    pub fn agent_rag_file(agent_name: &str, rag_name: &str) -> PathBuf {
-        Self::agent_data_dir(agent_name).join(format!("{rag_name}.yaml"))
-    }
-
-    pub fn agents_functions_dir() -> PathBuf {
-        Self::functions_dir().join(AGENTS_DIR_NAME)
-    }
-
-    pub fn agent_functions_dir(name: &str) -> PathBuf {
-        match env::var(format!("{}_FUNCTIONS_DIR", normalize_env_name(name))) {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => Self::agents_functions_dir().join(name),
-        }
-    }
-
-    pub fn models_override_file() -> PathBuf {
-        Self::local_path("models-override.yaml")
     }
 
     pub fn state(&self) -> StateFlags {
@@ -1270,9 +1163,7 @@ impl Config {
                 "是否将新模型设为默认对话模型："
             )
         );
-        let set_default = Confirm::new(&set_default_prompt)
-            .with_default(false)
-            .prompt()?;
+        let set_default = localized_confirm(&set_default_prompt, false).prompt()?;
         if set_default {
             let fresh_raw = read_to_string(&config_path)?;
             let with_default =
@@ -1594,6 +1485,107 @@ impl Config {
         )
     }
 
+    pub fn delete_agent(name_arg: Option<&str>) -> Result<()> {
+        let agents = list_agents();
+        if agents.is_empty() {
+            bail!(
+                "{}",
+                tr("No agents found to delete.", "没有可删除的智能体。")
+            );
+        }
+        let targets = match name_arg {
+            Some(name) => {
+                if !agents.iter().any(|a| a == name) {
+                    bail!("{} '{name}'", tr("Agent not found:", "未找到智能体："));
+                }
+                vec![name.to_string()]
+            }
+            None => {
+                if !*IS_STDOUT_TERMINAL {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Interactive agent deletion requires a TTY. Pass `--delete-agent <AGENT>`.",
+                            "交互式删除智能体需要终端 TTY。请使用 `--delete-agent <智能体名>`。"
+                        )
+                    );
+                }
+                let picked = crate::i18n::localized_multiselect(
+                    tr("Select agent(s) to delete:", "选择要删除的智能体："),
+                    agents,
+                )
+                .with_validator(|list: &[ListOption<&String>]| {
+                    if list.is_empty() {
+                        Ok(Validation::Invalid(
+                            tr("At least one item must be selected", "至少需要选择一项").into(),
+                        ))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?;
+                if !manage::confirm_delete_interactive(tr("agent(s)", "个智能体"), &picked)? {
+                    return Ok(());
+                }
+                picked
+            }
+        };
+
+        let mut also_delete_data = false;
+        let has_any_data = targets
+            .iter()
+            .any(|name| Self::agent_data_dir(name).exists());
+        if has_any_data && *IS_STDOUT_TERMINAL {
+            also_delete_data = localized_confirm(
+                tr(
+                    "Also delete their runtime data (sessions, agent config, agent RAG)?",
+                    "是否一并删除其运行数据（会话、config.yaml、专属 RAG）？",
+                ),
+                true,
+            )
+            .prompt()?;
+        }
+
+        let target_set: HashSet<&str> = targets.iter().map(|s| s.as_str()).collect();
+        for name in &targets {
+            let def_dir = Self::agent_functions_dir(name);
+            if def_dir.exists() {
+                remove_dir_all(&def_dir).with_context(|| {
+                    format!("Failed to delete agent definition '{}'", def_dir.display())
+                })?;
+            }
+            if also_delete_data {
+                let data_dir = Self::agent_data_dir(name);
+                if data_dir.exists() {
+                    remove_dir_all(&data_dir).with_context(|| {
+                        format!("Failed to delete agent data '{}'", data_dir.display())
+                    })?;
+                }
+            }
+        }
+
+        // Remove deleted entries from functions/agents.txt if present
+        let agents_txt = Self::functions_dir().join("agents.txt");
+        if let Ok(contents) = read_to_string(&agents_txt) {
+            let filtered: Vec<&str> = contents
+                .lines()
+                .filter(|line| !target_set.contains(line.trim()))
+                .collect();
+            let mut out = filtered.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            let _ = write_file_atomic(&agents_txt, out.as_bytes(), false);
+        }
+
+        println!(
+            "✓ {}: {}",
+            tr("Deleted agent(s)", "已删除智能体"),
+            targets.join(", ")
+        );
+        Ok(())
+    }
+
     pub fn delete_agent_data(name_arg: Option<&str>) -> Result<()> {
         Self::delete_named_items(
             Self::agents_data_dir(),
@@ -1824,6 +1816,12 @@ impl Config {
     }
 
     pub fn delete(config: &GlobalConfig, kind: &str) -> Result<()> {
+        if kind == "agent" {
+            return Self::delete_agent(None);
+        }
+        if kind == "tool" || kind == "tools" {
+            return Self::delete_tool(config, None);
+        }
         let (dir, file_ext) = match kind {
             "role" => (Self::roles_dir(), Some(".md")),
             "session" => (config.read().sessions_dir(), Some(".yaml")),
@@ -1832,28 +1830,32 @@ impl Config {
             "agent-data" => (Self::agents_data_dir(), None),
             _ => bail!("Unknown kind '{kind}'"),
         };
-        let names = match read_dir(&dir) {
-            Ok(rd) => {
-                let mut names = vec![];
-                for entry in rd.flatten() {
-                    let name = entry.file_name();
-                    match file_ext {
-                        Some(file_ext) => {
-                            if let Some(name) = name.to_string_lossy().strip_suffix(file_ext) {
-                                names.push(name.to_string());
+        let names = if kind == "session" {
+            config.read().list_all_session_names()
+        } else {
+            match read_dir(&dir) {
+                Ok(rd) => {
+                    let mut names = vec![];
+                    for entry in rd.flatten() {
+                        let name = entry.file_name();
+                        match file_ext {
+                            Some(file_ext) => {
+                                if let Some(name) = name.to_string_lossy().strip_suffix(file_ext) {
+                                    names.push(name.to_string());
+                                }
                             }
-                        }
-                        None => {
-                            if entry.path().is_dir() {
-                                names.push(name.to_string_lossy().to_string());
+                            None => {
+                                if entry.path().is_dir() {
+                                    names.push(name.to_string_lossy().to_string());
+                                }
                             }
                         }
                     }
+                    names.sort_unstable();
+                    names
                 }
-                names.sort_unstable();
-                names
+                Err(_) => vec![],
             }
-            Err(_) => vec![],
         };
 
         if names.is_empty() {
@@ -1880,15 +1882,22 @@ impl Config {
         }
 
         for name in select_names {
+            if kind == "session" {
+                let path = config.read().session_file_safe(&name)?;
+                remove_file(&path)
+                    .with_context(|| format!("Failed to delete {kind} at '{}'", path.display()))?;
+                continue;
+            }
             match file_ext {
                 Some(ext) => {
-                    let path = dir.join(format!("{name}{ext}"));
+                    let path = safe_join_named_file(&dir, &name, ext, false)?;
                     remove_file(&path).with_context(|| {
                         format!("Failed to delete {kind} at '{}'", path.display())
                     })?;
                 }
                 None => {
-                    let path = dir.join(name);
+                    let path = safe_join_path(&dir, &name)
+                        .ok_or_else(|| anyhow!("Invalid {kind} name '{name}'"))?;
                     remove_dir_all(&path).with_context(|| {
                         format!("Failed to delete {kind} at '{}'", path.display())
                     })?;
@@ -1936,14 +1945,18 @@ impl Config {
         }
     }
 
-    pub fn set_rag_reranker_model(config: &GlobalConfig, value: Option<String>) -> Result<()> {
+    pub fn set_rag_reranker_model(
+        config: &GlobalConfig,
+        value: Option<String>,
+        persist: bool,
+    ) -> Result<()> {
         if let Some(id) = &value {
             Model::retrieve_model(&config.read(), id, ModelType::Reranker)?;
         }
         let has_rag = config.read().rag.is_some();
         match has_rag {
             true => update_rag(config, |rag| {
-                rag.set_reranker_model(value)?;
+                rag.set_reranker_model(value, persist)?;
                 Ok(())
             })?,
             false => config.write().rag_reranker_model = value,
@@ -1951,11 +1964,11 @@ impl Config {
         Ok(())
     }
 
-    pub fn set_rag_top_k(config: &GlobalConfig, value: usize) -> Result<()> {
+    pub fn set_rag_top_k(config: &GlobalConfig, value: usize, persist: bool) -> Result<()> {
         let has_rag = config.read().rag.is_some();
         match has_rag {
             true => update_rag(config, |rag| {
-                rag.set_top_k(value)?;
+                rag.set_top_k(value, persist)?;
                 Ok(())
             })?,
             false => config.write().rag_top_k = value,
@@ -2086,9 +2099,7 @@ impl Config {
         if self.macro_flag {
             bail!("No role");
         }
-        let ans = Confirm::new(tr("Create a new role?", "是否创建新角色？"))
-            .with_default(true)
-            .prompt()?;
+        let ans = localized_confirm(tr("Create a new role?", "是否创建新角色？"), true).prompt()?;
         if ans {
             self.upsert_role(name)?;
         } else {
@@ -2142,13 +2153,15 @@ impl Config {
             None => bail!("No role"),
         };
         if role_name == TEMP_ROLE_NAME {
-            role_name = Text::new("Role name:")
+            role_name = Text::new(tr("Role name:", "角色名称："))
                 .with_validator(|input: &str| {
                     let input = input.trim();
                     if input.is_empty() {
-                        Ok(Validation::Invalid("This name is required".into()))
+                        Ok(Validation::Invalid(msg_required().into()))
                     } else if input == TEMP_ROLE_NAME {
-                        Ok(Validation::Invalid("This name is reserved".into()))
+                        Ok(Validation::Invalid(
+                            tr("This name is reserved", "该名称为保留名称").into(),
+                        ))
                     } else {
                         Ok(Validation::Valid)
                     }
@@ -2245,11 +2258,13 @@ impl Config {
                     if (*continuous && !output.is_empty())
                         && self.agent.is_some() == input.with_agent()
                     {
-                        let ans = Confirm::new(tr(
-                            "Start a session that incorporates the last question and answer?",
-                            "是否创建包含上一轮问答的会话？",
-                        ))
-                        .with_default(false)
+                        let ans = localized_confirm(
+                            tr(
+                                "Start a session that incorporates the last question and answer?",
+                                "是否创建包含上一轮问答的会话？",
+                            ),
+                            false,
+                        )
                         .prompt()?;
                         if ans {
                             session.add_message(input, output)?;
@@ -2444,6 +2459,25 @@ impl Config {
                 false,
                 false,
             ),
+            "all-model" => (
+                tr(
+                    "Select Model (Chat / Embedding / Reranker)",
+                    "选择模型（含对话/嵌入/重排）",
+                )
+                .to_string(),
+                list_all_models(self)
+                    .into_iter()
+                    .map(|m| PickerItem {
+                        value: m.id(),
+                        label: m.id(),
+                        search_secondary: m.model_type().to_string(),
+                        detail: format!("[{}] {}", m.model_type(), m.description()),
+                        preview: String::new(),
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
             "embedding-model" => (
                 tr("Select Embedding Model", "选择 Embedding 嵌入模型").to_string(),
                 list_models(self, ModelType::Embedding)
@@ -2540,20 +2574,51 @@ impl Config {
                 false,
                 true,
             ),
-            "agent" => (
-                tr("Select Agent", "选择智能体").to_string(),
-                list_agents()
+            "custom-role" => (
+                tr("Select Custom Role", "选择自定义角色").to_string(),
+                Self::list_roles(false)
                     .into_iter()
-                    .map(|name| PickerItem {
-                        value: name.clone(),
-                        label: name,
-                        search_secondary: String::new(),
-                        detail: String::new(),
-                        preview: String::new(),
+                    .map(|name| {
+                        let preview = self
+                            .retrieve_role(&name)
+                            .map(|r| r.prompt().to_string())
+                            .unwrap_or_default();
+                        PickerItem {
+                            value: name.clone(),
+                            label: name,
+                            search_secondary: preview.clone(),
+                            detail: String::new(),
+                            preview,
+                        }
                     })
                     .collect(),
                 false,
+                true,
+            ),
+            "tool" => (
+                tr("Select Tool", "选择工具").to_string(),
+                self.functions
+                    .declarations()
+                    .iter()
+                    .map(|d| {
+                        let first_line = d.description.lines().next().unwrap_or("").trim();
+                        PickerItem {
+                            value: d.name.clone(),
+                            label: d.name.clone(),
+                            search_secondary: d.description.clone(),
+                            detail: first_line.chars().take(48).collect(),
+                            preview: serde_json::to_string_pretty(d).unwrap_or_default(),
+                        }
+                    })
+                    .collect(),
                 false,
+                true,
+            ),
+            "agent" => (
+                tr("Select Agent", "选择智能体").to_string(),
+                Self::build_agent_picker_items(),
+                false,
+                true,
             ),
             "provider" => (
                 tr("Select Provider", "选择服务商").to_string(),
@@ -2587,33 +2652,15 @@ impl Config {
             ),
             "rag" => (
                 tr("Select RAG", "选择 RAG 知识库").to_string(),
-                Self::list_rags()
-                    .into_iter()
-                    .map(|name| PickerItem {
-                        value: name.clone(),
-                        label: name,
-                        search_secondary: String::new(),
-                        detail: String::new(),
-                        preview: String::new(),
-                    })
-                    .collect(),
+                Self::build_rag_picker_items(),
                 false,
-                false,
+                true,
             ),
             "macro" => (
                 tr("Select Macro", "选择宏").to_string(),
-                Self::list_macros()
-                    .into_iter()
-                    .map(|name| PickerItem {
-                        value: name.clone(),
-                        label: name,
-                        search_secondary: String::new(),
-                        detail: String::new(),
-                        preview: String::new(),
-                    })
-                    .collect(),
+                Self::build_macro_picker_items(),
                 false,
-                false,
+                true,
             ),
             "language" => (
                 tr("Select Language", "选择语言").to_string(),
@@ -2664,6 +2711,270 @@ impl Config {
         )
     }
 
+    fn build_rag_picker_items() -> Vec<PickerItem> {
+        Self::list_rags()
+            .into_iter()
+            .map(|name| {
+                let path = Self::rags_dir().join(format!("{name}.yaml"));
+                let (detail, preview) = summarize_rag_file(&path);
+                PickerItem {
+                    value: name.clone(),
+                    label: name,
+                    search_secondary: preview.clone(),
+                    detail,
+                    preview,
+                }
+            })
+            .collect()
+    }
+
+    fn build_agent_picker_items() -> Vec<PickerItem> {
+        list_agents()
+            .into_iter()
+            .map(|name| {
+                let index_path = Self::agent_functions_dir(&name).join("index.yaml");
+                let (detail, preview) = summarize_agent_file(&index_path);
+                PickerItem {
+                    value: name.clone(),
+                    label: name,
+                    search_secondary: preview.clone(),
+                    detail,
+                    preview,
+                }
+            })
+            .collect()
+    }
+
+    fn build_macro_picker_items() -> Vec<PickerItem> {
+        Self::list_macros()
+            .into_iter()
+            .map(|name| {
+                let (detail, preview) = match Self::load_macro(&name) {
+                    Ok(m) => {
+                        let usage = m.usage(&name);
+                        let step_count = m.steps.len();
+                        let detail = format!("[{step_count} {}]", tr("steps", "步"));
+                        let steps_preview = m
+                            .steps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| format!("  {}. {s}", i + 1))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let preview = format!(
+                            "{}: {usage}\n{}:\n{steps_preview}",
+                            tr("Usage", "用法"),
+                            tr("Steps", "步骤")
+                        );
+                        (detail, preview)
+                    }
+                    Err(_) => (String::new(), String::new()),
+                };
+                PickerItem {
+                    value: name.clone(),
+                    label: name,
+                    search_secondary: preview.clone(),
+                    detail,
+                    preview,
+                }
+            })
+            .collect()
+    }
+
+    /// Interactive RAG selector that never exits silently when no RAG exists:
+    /// offers existing RAGs (with metadata preview), `+ Create new RAG`, and `~ Temporary RAG`.
+    pub fn pick_rag_or_action(&self) -> Result<Option<String>> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Interactive RAG selection requires a TTY. Pass `--rag <NAME>` or `--rag <NAME> --init-rag -f <PATH>`.",
+                    "交互式选择 RAG 需要终端 (TTY)。非交互请使用 `--rag <名称>` 或 `--rag <名称> --init-rag -f <路径>`。"
+                )
+            );
+        }
+        let existing = Self::build_rag_picker_items();
+        if existing.is_empty() {
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "No saved RAG knowledge bases yet. Create one now or press Enter for a temporary RAG.",
+                    "暂无已保存的 RAG 知识库。现在新建一个，或直接回车启动临时知识库。"
+                ))
+            );
+            let input = Text::new(tr(
+                "Enter new RAG name (leave empty for temporary RAG):",
+                "输入新 RAG 知识库名称（直接回车开启临时知识库）：",
+            ))
+            .prompt()?;
+            let trimmed = input.trim();
+            if trimmed.is_empty() || trimmed == TEMP_RAG_NAME {
+                return Ok(Some(PICK_ACTION_TEMP.to_string()));
+            }
+            let _ = self.rag_file_safe(trimmed)?;
+            return Ok(Some(trimmed.to_string()));
+        }
+
+        let mut items = Vec::with_capacity(existing.len() + 2);
+        items.extend(existing);
+        items.push(PickerItem {
+            value: PICK_ACTION_NEW.to_string(),
+            label: tr("+ Create new RAG knowledge base", "+ 新建持久化 RAG 知识库").to_string(),
+            search_secondary: "new create add 新建 创建".into(),
+            detail: tr("[wizard]", "[向导]").to_string(),
+            preview: tr(
+                "Index local files, directories, or URLs into a reusable named RAG.",
+                "将本地文件、目录或网页切分向量化，保存为可反复使用的命名知识库。",
+            )
+            .to_string(),
+        });
+        items.push(PickerItem {
+            value: PICK_ACTION_TEMP.to_string(),
+            label: tr(
+                "~ Start temporary RAG (not saved)",
+                "~ 开启临时 RAG 知识库（退出不落盘）",
+            )
+            .to_string(),
+            search_secondary: "temp temporary 临时".into(),
+            detail: tr("[ephemeral]", "[临时]").to_string(),
+            preview: tr(
+                "Quickly index documents for this session only; discarded on exit.",
+                "仅对本次对话临时建库检索，退出后不保存到磁盘。",
+            )
+            .to_string(),
+        });
+
+        run_picker(
+            &items,
+            PickerOptions {
+                title: tr(
+                    "Select RAG Knowledge Base (or create new)",
+                    "选择 RAG 知识库（或新建）",
+                )
+                .to_string(),
+                initial_query: String::new(),
+                enable_search_modes: false,
+                show_preview: true,
+            },
+        )
+    }
+
+    pub fn pick_agent_or_action(&self) -> Result<Option<String>> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Interactive Agent selection requires a TTY. Pass `-a <AGENT>`.",
+                    "交互式选择智能体需要终端 (TTY)。请指定 `-a <智能体名>`。"
+                )
+            );
+        }
+        let existing = Self::build_agent_picker_items();
+        if existing.is_empty() {
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "No agents installed yet. An Agent bundles custom instructions + optional tools + optional private RAG.",
+                    "暂无可用智能体。智能体 = 专属人设指令 + 可选工具 + 可选专属知识库。"
+                ))
+            );
+            let create_now = localized_confirm(
+                tr(
+                    "Create your first agent now?",
+                    "是否立即向导式创建第一个智能体？",
+                ),
+                true,
+            )
+            .prompt()?;
+            if create_now {
+                return Ok(Some(PICK_ACTION_NEW.to_string()));
+            }
+            return Ok(None);
+        }
+
+        let mut items = Vec::with_capacity(existing.len() + 1);
+        items.extend(existing);
+        items.push(PickerItem {
+            value: PICK_ACTION_NEW.to_string(),
+            label: tr("+ Create new Agent", "+ 新建智能体 (Agent)").to_string(),
+            search_secondary: "new create add 新建 创建".into(),
+            detail: tr("[wizard]", "[向导]").to_string(),
+            preview: tr(
+                "Create a new agent with instructions, optional variables, starters, and documents.",
+                "向导式创建新智能体（指令、变量、开场白与专属文档）。",
+            )
+            .to_string(),
+        });
+
+        run_picker(
+            &items,
+            PickerOptions {
+                title: tr("Select Agent (or create new)", "选择智能体（或新建）").to_string(),
+                initial_query: String::new(),
+                enable_search_modes: false,
+                show_preview: true,
+            },
+        )
+    }
+
+    pub fn pick_macro_or_action(&self) -> Result<Option<String>> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Interactive Macro selection requires a TTY. Pass `--macro <NAME>`.",
+                    "交互式选择宏需要终端 (TTY)。请指定 `--macro <宏名>`。"
+                )
+            );
+        }
+        let existing = Self::build_macro_picker_items();
+        if existing.is_empty() {
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "No macros saved yet. A Macro saves a reusable sequence of REPL commands & prompts.",
+                    "暂无已保存的宏。宏可将多步 REPL 命令和常用提问模板固化为一键复用的命令。"
+                ))
+            );
+            let create_now = localized_confirm(
+                tr(
+                    "Create your first macro now?",
+                    "是否立即向导式创建第一个宏？",
+                ),
+                true,
+            )
+            .prompt()?;
+            if create_now {
+                return Ok(Some(PICK_ACTION_NEW.to_string()));
+            }
+            return Ok(None);
+        }
+
+        let mut items = Vec::with_capacity(existing.len() + 1);
+        items.extend(existing);
+        items.push(PickerItem {
+            value: PICK_ACTION_NEW.to_string(),
+            label: tr("+ Create new Macro", "+ 新建宏 (Macro)").to_string(),
+            search_secondary: "new create add 新建 创建".into(),
+            detail: tr("[wizard]", "[向导]").to_string(),
+            preview: tr(
+                "Create a reusable multi-step macro with variables and REPL steps.",
+                "向导式创建包含参数变量与多步 REPL 命令的复用宏。",
+            )
+            .to_string(),
+        });
+
+        run_picker(
+            &items,
+            PickerOptions {
+                title: tr("Select Macro (or create new)", "选择宏（或新建）").to_string(),
+                initial_query: String::new(),
+                enable_search_modes: false,
+                show_preview: true,
+            },
+        )
+    }
+
     pub fn maybe_compress_session(config: GlobalConfig) {
         let mut need_compress = false;
         {
@@ -2686,7 +2997,9 @@ impl Config {
         };
         print!(
             "\n📢 {}\n",
-            color.italic().paint("Compressing the session."),
+            color
+                .italic()
+                .paint(tr("Compressing the session.", "正在后台压缩会话上下文。")),
         );
         tokio::spawn(async move {
             if let Err(err) = Config::compress_session(&config).await {
@@ -2750,7 +3063,12 @@ impl Config {
         } else {
             nu_ansi_term::Color::DarkGray
         };
-        print!("\n📢 {}\n", color.italic().paint("Autonaming the session."),);
+        print!(
+            "\n📢 {}\n",
+            color
+                .italic()
+                .paint(tr("Autonaming the session.", "正在自动生成会话标题。")),
+        );
         tokio::spawn(async move {
             if let Err(err) = Config::autoname_session(&config).await {
                 warn!("Failed to autonaming the session: {err}");
@@ -2780,17 +3098,39 @@ impl Config {
         Ok(())
     }
 
+    pub async fn init_rag_noninteractive(
+        config: &GlobalConfig,
+        name: &str,
+        doc_paths: &[String],
+        abort_signal: AbortSignal,
+    ) -> Result<()> {
+        if config.read().agent.is_some() {
+            bail!("Cannot perform this operation because you are using an agent")
+        }
+        let rag_path = config.read().rag_file_safe(name)?;
+        let rag =
+            Rag::init_with_options(config, name, &rag_path, doc_paths, false, abort_signal).await?;
+        config.write().rag = Some(Arc::new(rag));
+        Ok(())
+    }
+
     pub async fn use_rag(
         config: &GlobalConfig,
         rag: Option<&str>,
         abort_signal: AbortSignal,
     ) -> Result<()> {
         if config.read().agent.is_some() {
-            bail!("Cannot perform this operation because you are using a agent")
+            bail!(
+                "{}",
+                tr(
+                    "Cannot use standalone RAG while inside an agent. Run `.exit agent` first.",
+                    "当前处于智能体模式，无法切换独立 RAG，请先运行 `.exit agent`。"
+                )
+            )
         }
         let rag = match rag {
             None => {
-                let rag_path = config.read().rag_file(TEMP_RAG_NAME);
+                let rag_path = config.read().rag_file_safe(TEMP_RAG_NAME)?;
                 if rag_path.exists() {
                     remove_file(&rag_path).with_context(|| {
                         format!("Failed to cleanup previous '{TEMP_RAG_NAME}' rag")
@@ -2799,10 +3139,17 @@ impl Config {
                 Rag::init(config, TEMP_RAG_NAME, &rag_path, &[], abort_signal).await?
             }
             Some(name) => {
-                let rag_path = config.read().rag_file(name);
+                let rag_path = config.read().rag_file_safe(name)?;
                 if !rag_path.exists() {
                     if config.read().working_mode.is_cmd() {
-                        bail!("Unknown RAG '{name}'")
+                        bail!(
+                            "{} '{name}'. {}",
+                            tr("Unknown RAG", "未找到 RAG 知识库"),
+                            tr(
+                                "Create it first via `aichat-lg --add-rag` or `aichat-lg --rag <NAME> --init-rag -f <PATH>`.",
+                                "请先运行 `aichat-lg --add-rag` 或 `aichat-lg --rag <名称> --init-rag -f <路径>` 创建。"
+                            )
+                        )
                     }
                     Rag::init(config, name, &rag_path, &[], abort_signal).await?
                 } else {
@@ -2810,7 +3157,19 @@ impl Config {
                 }
             }
         };
+        let summary = rag.summary_line();
+        let is_repl = config.read().working_mode.is_repl();
         config.write().rag = Some(Arc::new(rag));
+        if *IS_STDOUT_TERMINAL && is_repl {
+            println!("✓ {summary}");
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "Tip: Ask questions directly | .sources rag (citations) | .edit rag-docs | .set rag_reranker_model <id> | .exit rag",
+                    "提示：直接输入问题即可基于知识库问答 | .sources rag 查看引用 | .edit rag-docs 增删文档 | .set rag_reranker_model 切换重排 | .exit rag 退出"
+                ))
+            );
+        }
         Ok(())
     }
 
@@ -2821,15 +3180,15 @@ impl Config {
         };
 
         let document_paths = rag.document_paths();
-        let temp_file = temp_file(&format!("-rag-{}", rag.name()), ".txt");
-        tokio::fs::write(&temp_file, &document_paths.join("\n"))
+        let temp_guard = TempFileGuard::new(temp_file(&format!("-rag-{}", rag.name()), ".txt"));
+        tokio::fs::write(temp_guard.path(), &document_paths.join("\n"))
             .await
-            .with_context(|| format!("Failed to write to '{}'", temp_file.display()))?;
+            .with_context(|| format!("Failed to write to '{}'", temp_guard.display()))?;
         let editor = config.read().editor()?;
-        edit_file(&editor, &temp_file)?;
-        let new_document_paths = tokio::fs::read_to_string(&temp_file)
+        edit_file(&editor, temp_guard.path())?;
+        let new_document_paths = tokio::fs::read_to_string(temp_guard.path())
             .await
-            .with_context(|| format!("Failed to read '{}'", temp_file.display()))?;
+            .with_context(|| format!("Failed to read '{}'", temp_guard.display()))?;
         let new_document_paths = new_document_paths
             .split('\n')
             .filter_map(|v| {
@@ -2935,12 +3294,27 @@ impl Config {
         abort_signal: AbortSignal,
     ) -> Result<()> {
         if !config.read().function_calling {
-            bail!("Please enable function calling before using the agent.");
+            bail!(
+                "{}",
+                tr(
+                    "Please enable function calling before using an agent (`aichat-lg --config set function_calling true`).",
+                    "使用智能体前请先开启 function_calling（`aichat-lg --config set function_calling true`）。"
+                )
+            );
         }
         if config.read().agent.is_some() {
-            bail!("Already in a agent, please run '.exit agent' first to exit the current agent.");
+            bail!(
+                "{}",
+                tr(
+                    "Already in an agent, please run '.exit agent' first to exit the current agent.",
+                    "当前已在智能体模式中，请先运行 `.exit agent` 退出后再切换。"
+                )
+            );
         }
         let agent = Agent::init(config, agent_name, abort_signal).await?;
+        let starters_count = agent.conversation_starters().len();
+        let has_rag = agent.rag().is_some();
+        let tool_count = agent.functions().declarations().len();
         let session = session_name.map(|v| v.to_string()).or_else(|| {
             if config.read().macro_flag {
                 None
@@ -2954,6 +3328,30 @@ impl Config {
             config.write().use_session(Some(&session))?;
         } else {
             config.write().init_agent_shared_variables()?;
+        }
+        let is_repl = config.read().working_mode.is_repl();
+        if *IS_STDOUT_TERMINAL && is_repl {
+            println!(
+                "✓ {} '{agent_name}' ({} {}, {}={}, {}={})",
+                tr("Agent active:", "已进入智能体："),
+                tool_count,
+                tr("tool(s)", "个专用工具"),
+                tr("RAG", "知识库"),
+                if has_rag {
+                    tr("on", "已挂载")
+                } else {
+                    tr("off", "无")
+                },
+                tr("starters", "开场白"),
+                starters_count,
+            );
+            println!(
+                "{}",
+                dimmed_text(tr(
+                    "Tip: .starter (quick prompts) | .info agent | .edit agent-config | .exit agent",
+                    "提示：.starter 查看/使用开场白 | .info agent 查看详情 | .edit agent-config 编辑配置 | .exit agent 退出"
+                ))
+            );
         }
         Ok(())
     }
@@ -3022,7 +3420,7 @@ impl Config {
     }
 
     pub fn load_macro(name: &str) -> Result<Macro> {
-        let path = Self::macro_file(name);
+        let path = Self::macro_file_safe(name)?;
         let err = || format!("Failed to load macro '{name}' at '{}'", path.display());
         let content = read_to_string(&path).with_context(err)?;
         let value: Macro = serde_yaml::from_str(&content).with_context(err)?;
@@ -3038,9 +3436,7 @@ impl Config {
         if self.macro_flag {
             bail!("No macro");
         }
-        let ans = Confirm::new(tr("Create a new macro?", "是否创建新宏？"))
-            .with_default(true)
-            .prompt()?;
+        let ans = localized_confirm(tr("Create a new macro?", "是否创建新宏？"), true).prompt()?;
         if ans {
             let macro_path = Self::macro_file(name);
             ensure_parent_exists(&macro_path)?;
@@ -3092,90 +3488,30 @@ impl Config {
         Ok(())
     }
 
-    pub fn select_functions(&self, role: &Role) -> Option<Vec<FunctionDeclaration>> {
-        let mut functions = vec![];
-        if self.function_calling {
-            if let Some(use_tools) = role.use_tools() {
-                let mut tool_names: HashSet<String> = Default::default();
-                let declaration_names: HashSet<String> = self
-                    .functions
-                    .declarations()
-                    .iter()
-                    .map(|v| v.name.to_string())
-                    .collect();
-                if use_tools == "all" {
-                    tool_names.extend(declaration_names);
-                } else {
-                    for item in use_tools.split(',') {
-                        let item = item.trim();
-                        if let Some(values) = self.mapping_tools.get(item) {
-                            tool_names.extend(
-                                values
-                                    .split(',')
-                                    .map(|v| v.to_string())
-                                    .filter(|v| declaration_names.contains(v)),
-                            )
-                        } else if declaration_names.contains(item) {
-                            tool_names.insert(item.to_string());
-                        }
-                    }
-                }
-                functions = self
-                    .functions
-                    .declarations()
-                    .iter()
-                    .filter_map(|v| {
-                        if tool_names.contains(&v.name) {
-                            Some(v.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-            }
-
-            if let Some(agent) = &self.agent {
-                let mut agent_functions = agent.functions().declarations().to_vec();
-                let tool_names: HashSet<String> = agent_functions
-                    .iter()
-                    .filter_map(|v| {
-                        if v.agent {
-                            None
-                        } else {
-                            Some(v.name.to_string())
-                        }
-                    })
-                    .collect();
-                agent_functions.extend(
-                    functions
-                        .into_iter()
-                        .filter(|v| !tool_names.contains(&v.name)),
-                );
-                functions = agent_functions;
-            }
-        };
-        if functions.is_empty() {
-            None
-        } else {
-            Some(functions)
-        }
-    }
-
     pub fn editor(&self) -> Result<String> {
-        EDITOR.get_or_init(move || {
-            let editor = self.editor.clone()
-                .or_else(|| env::var("VISUAL").ok().or_else(|| env::var("EDITOR").ok()))
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "notepad".to_string()
-                    } else {
-                        "nano".to_string()
-                    }
-                });
-            which::which(&editor).ok().map(|_| editor)
-        })
-        .clone()
-        .ok_or_else(|| anyhow!("Editor not found. Please add the `editor` configuration or set the $EDITOR or $VISUAL environment variable."))
+        let editor = self
+            .editor
+            .clone()
+            .or_else(|| env::var("VISUAL").ok().or_else(|| env::var("EDITOR").ok()))
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "notepad".to_string()
+                } else {
+                    "nano".to_string()
+                }
+            });
+        let (bin, _) = parse_editor_command(&editor)?;
+        let bin_path = Path::new(&bin);
+        let exists = if bin_path.components().count() > 1 {
+            bin_path.exists()
+        } else {
+            which::which(&bin).is_ok()
+        };
+        if exists {
+            Ok(editor)
+        } else {
+            bail!("Editor not found ('{editor}'). Please add the `editor` configuration or set the $EDITOR or $VISUAL environment variable.")
+        }
     }
 
     pub fn repl_complete(
@@ -3211,7 +3547,7 @@ impl Config {
                 ".macro" => map_completion_values(Self::list_macros()),
                 ".starter" => match &self.agent {
                     Some(agent) => agent
-                        .conversation_staters()
+                        .conversation_starters()
                         .iter()
                         .enumerate()
                         .map(|(i, v)| ((i + 1).to_string(), Some(v.to_string())))
@@ -3301,11 +3637,51 @@ impl Config {
                             Some(tr("REPL shortcuts & dot-commands", "REPL 快捷键与点命令").into()),
                         ),
                         (
+                            "rag".into(),
+                            Some(
+                                tr(
+                                    "RAG knowledge base walkthrough & reranker guide",
+                                    "RAG 知识库上手教程与 Reranker 说明",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "agent".into(),
+                            Some(
+                                tr(
+                                    "AI Agent walkthrough (create, configure, run)",
+                                    "智能体 (Agent) 创建、配置与使用教程",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "macro".into(),
+                            Some(
+                                tr(
+                                    "Macro workflow walkthrough & examples",
+                                    "宏 (Macro) 工作流创建与复用示例",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "tools".into(),
+                            Some(
+                                tr(
+                                    "Function calling & tools config guide (functions.json + functions/bin/)",
+                                    "工具/函数调用配置指南（functions.json + functions/bin/ 骨架）",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
                             "workflows".into(),
                             Some(
                                 tr(
-                                    "Roles, sessions, RAG, macros & agents",
-                                    "角色、会话、RAG、宏与智能体",
+                                    "Roles, sessions, RAG, macros & agents overview",
+                                    "角色、会话、RAG、宏与智能体对比总览",
                                 )
                                 .into(),
                             ),
@@ -3316,9 +3692,65 @@ impl Config {
                         ),
                     ]
                 }
-                ".delete" => {
-                    map_completion_values(vec!["role", "session", "rag", "macro", "agent-data"])
+                ".tools" => {
+                    let mut v = vec![
+                        (
+                            "all".into(),
+                            Some(tr("Enable all tools", "启用全部工具").into()),
+                        ),
+                        (
+                            "null".into(),
+                            Some(tr("Disable tools", "关闭工具调用").into()),
+                        ),
+                        (
+                            "add".into(),
+                            Some(
+                                tr(
+                                    "Generate functions.json entry & script skeleton",
+                                    "创建工具声明与单文件脚本骨架",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "update".into(),
+                            Some(
+                                tr(
+                                    "Edit tool script/description or regenerate skeleton",
+                                    "编辑工具脚本/描述或重新生成骨架",
+                                )
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "test".into(),
+                            Some(tr("Test a tool locally", "本地测试工具").into()),
+                        ),
+                        (
+                            "info".into(),
+                            Some(tr("Show tool status", "查看工具状态与列表").into()),
+                        ),
+                    ];
+                    for alias in self.mapping_tools.keys() {
+                        v.push((alias.clone(), Some(tr("Tool alias", "工具组别名").into())));
+                    }
+                    for d in self.functions.declarations() {
+                        v.push((
+                            d.name.clone(),
+                            Some(d.description.lines().next().unwrap_or("").to_string()),
+                        ));
+                    }
+                    v
                 }
+                ".delete" => map_completion_values(vec![
+                    "role",
+                    "session",
+                    "rag",
+                    "macro",
+                    "agent",
+                    "agent-data",
+                    "tool",
+                ]),
                 _ => vec![],
             };
         } else if cmd == ".set" && args.len() == 2 {
@@ -3455,12 +3887,18 @@ impl Config {
             if theme_path.exists() {
                 let theme = ThemeSet::get_theme(&theme_path)
                     .with_context(|| format!("Invalid theme at '{}'", theme_path.display()))?;
-                Some(theme)
+                Some(Arc::new(theme))
             } else {
                 let theme = if self.light_theme() {
-                    decode_bin(LIGHT_THEME).context("Invalid builtin light theme")?
+                    CACHED_LIGHT_THEME
+                        .as_ref()
+                        .map_err(|err| anyhow!("{err}"))?
+                        .clone()
                 } else {
-                    decode_bin(DARK_THEME).context("Invalid builtin dark theme")?
+                    CACHED_DARK_THEME
+                        .as_ref()
+                        .map_err(|err| anyhow!("{err}"))?
+                        .clone()
                 };
                 Some(theme)
             }
@@ -3830,6 +4268,21 @@ impl Config {
         if let Some(v) = read_env_value::<String>(&get_env_name("use_tools")) {
             self.use_tools = v;
         }
+        if let Some(Some(v)) = read_env_value::<usize>(&get_env_name("max_tool_rounds")) {
+            self.max_tool_rounds = v;
+        }
+        if let Some(Some(v)) = read_env_value::<u64>(&get_env_name("tool_timeout")) {
+            self.tool_timeout = v;
+        }
+        if let Some(Some(v)) = read_env_bool(&get_env_name("tool_error_feedback")) {
+            self.tool_error_feedback = v;
+        }
+        if let Some(Some(v)) = read_env_bool(&get_env_name("tool_fallback_stdout")) {
+            self.tool_fallback_stdout = v;
+        }
+        if let Some(Some(v)) = read_env_value::<usize>(&get_env_name("tool_concurrency")) {
+            self.tool_concurrency = v.max(1);
+        }
 
         if let Some(v) = read_env_value::<String>(&get_env_name("repl_prelude")) {
             self.repl_prelude = v;
@@ -3862,6 +4315,9 @@ impl Config {
         }
         if let Some(Some(v)) = read_env_value::<usize>(&get_env_name("rag_top_k")) {
             self.rag_top_k = v;
+        }
+        if let Some(Some(v)) = read_env_value::<f32>(&get_env_name("rag_min_score")) {
+            self.rag_min_score = v;
         }
         if let Some(v) = read_env_value::<usize>(&get_env_name("rag_chunk_size")) {
             self.rag_chunk_size = v;
@@ -3929,6 +4385,12 @@ impl Config {
         if let Some(v) = read_env_value::<String>(&get_env_name("language")) {
             self.language = v;
         }
+        if let Some(Some(v)) = read_env_value::<u32>(&get_env_name("retry_limit")) {
+            self.retry_limit = v;
+        }
+        if let Some(Some(v)) = read_env_bool(&get_env_name("show_usage")) {
+            self.show_usage = v;
+        }
     }
 
     fn load_functions(&mut self) -> Result<()> {
@@ -3967,26 +4429,8 @@ impl Config {
                 env!("CARGO_PKG_VERSION")
             ));
         }
+        set_default_http_user_agent(self.user_agent.clone());
     }
-}
-
-pub fn load_env_file() -> Result<()> {
-    let env_file_path = Config::env_file();
-    let contents = match read_to_string(&env_file_path) {
-        Ok(v) => v,
-        Err(_) => return Ok(()),
-    };
-    debug!("Use env file '{}'", env_file_path.display());
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            env::set_var(key.trim(), value.trim());
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -4006,107 +4450,6 @@ impl WorkingMode {
     pub fn is_serve(&self) -> bool {
         *self == WorkingMode::Serve
     }
-}
-
-#[async_recursion::async_recursion]
-pub async fn macro_execute(
-    config: &GlobalConfig,
-    name: &str,
-    args: Option<&str>,
-    abort_signal: AbortSignal,
-) -> Result<()> {
-    let macro_value = Config::load_macro(name)?;
-    let (mut new_args, text) = split_args_text(args.unwrap_or_default(), cfg!(windows));
-    if !text.is_empty() {
-        new_args.push(text.to_string());
-    }
-    let variables = macro_value
-        .resolve_variables(&new_args)
-        .map_err(|err| anyhow!("{err}. Usage: {}", macro_value.usage(name)))?;
-    let role = config.read().extract_role();
-    let mut config = config.read().clone();
-    config.temperature = role.temperature();
-    config.top_p = role.top_p();
-    config.use_tools = role.use_tools().clone();
-    config.macro_flag = true;
-    config.model = role.model().clone();
-    config.role = None;
-    config.session = None;
-    config.rag = None;
-    config.agent = None;
-    config.discontinuous_last_message();
-    let config = Arc::new(RwLock::new(config));
-    config.write().macro_flag = true;
-    for step in &macro_value.steps {
-        let command = Macro::interpolate_command(step, &variables);
-        println!(">> {}", multiline_text(&command));
-        run_repl_command(&config, abort_signal.clone(), &command).await?;
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct Macro {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub variables: Vec<MacroVariable>,
-    pub steps: Vec<String>,
-}
-
-impl Macro {
-    pub fn resolve_variables(&self, args: &[String]) -> Result<IndexMap<String, String>> {
-        let mut output = IndexMap::new();
-        for (i, variable) in self.variables.iter().enumerate() {
-            let value = if variable.rest && i == self.variables.len() - 1 {
-                if args.len() > i {
-                    Some(args[i..].join(" "))
-                } else {
-                    variable.default.clone()
-                }
-            } else {
-                args.get(i)
-                    .map(|v| v.to_string())
-                    .or_else(|| variable.default.clone())
-            };
-            let value =
-                value.ok_or_else(|| anyhow!("Missing value for variable '{}'", variable.name))?;
-            output.insert(variable.name.clone(), value);
-        }
-        Ok(output)
-    }
-
-    pub fn usage(&self, name: &str) -> String {
-        let mut parts = vec![name.to_string()];
-        for (i, variable) in self.variables.iter().enumerate() {
-            let part = match (
-                variable.rest && i == self.variables.len() - 1,
-                variable.default.is_some(),
-            ) {
-                (true, true) => format!("[{}]...", variable.name),
-                (true, false) => format!("<{}>...", variable.name),
-                (false, true) => format!("[{}]", variable.name),
-                (false, false) => format!("<{}>", variable.name),
-            };
-            parts.push(part);
-        }
-        parts.join(" ")
-    }
-
-    pub fn interpolate_command(command: &str, variables: &IndexMap<String, String>) -> String {
-        let mut output = command.to_string();
-        for (key, value) in variables {
-            output = output.replace(&format!("{{{{{key}}}}}"), value);
-        }
-        output
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct MacroVariable {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rest: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4174,11 +4517,13 @@ impl AssertState {
 }
 
 async fn create_config_file(config_path: &Path) -> Result<()> {
-    let ans = Confirm::new(tr(
-        "No config file, create a new one?",
-        "未找到配置文件，是否创建新配置文件？",
-    ))
-    .with_default(true)
+    let ans = localized_confirm(
+        tr(
+            "No config file, create a new one?",
+            "未找到配置文件，是否创建新配置文件？",
+        ),
+        true,
+    )
     .prompt()?;
     if !ans {
         process::exit(0);
@@ -4251,11 +4596,13 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
     }
 
     if let Some(daily) = guide::find_config_preset("daily") {
-        let apply_daily = Confirm::new(tr(
-            "Apply recommended 'daily' terminal preset (streaming, auto theme, smart wrapping, message history)?",
-            "是否立即应用 'daily' 日常终端推荐配置（流式输出、自动明暗主题、智能折行、保存对话记录）？",
-        ))
-        .with_default(true)
+        let apply_daily = localized_confirm(
+            tr(
+                "Apply recommended 'daily' terminal preset (streaming, auto theme, smart wrapping, message history)?",
+                "是否立即应用 'daily' 日常终端推荐配置（流式输出、自动明暗主题、智能折行、保存对话记录）？",
+            ),
+            true,
+        )
         .prompt()
         .unwrap_or(false);
         if apply_daily {
@@ -4379,6 +4726,105 @@ where
         Some(value) => value.to_string(),
         None => "null".to_string(),
     }
+}
+
+fn summarize_rag_file(path: &Path) -> (String, String) {
+    let Ok(content) = read_to_string(path) else {
+        return (String::new(), String::new());
+    };
+    let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&content) else {
+        return (String::new(), String::new());
+    };
+    let embed = val
+        .get("embedding_model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("-");
+    let rerank = val
+        .get("reranker_model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("RRF");
+    let top_k = val.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5);
+    let doc_paths: Vec<String> = val
+        .get("document_paths")
+        .and_then(|v| v.as_sequence())
+        .map(|seq| {
+            seq.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let file_count = val
+        .get("files")
+        .and_then(|v| v.as_mapping())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let detail = format!("[{file_count} {} | {rerank}]", tr("docs", "文档"));
+    let docs_preview = if doc_paths.is_empty() {
+        "-".to_string()
+    } else {
+        doc_paths
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n  - ")
+    };
+    let preview = format!(
+        "{}: {embed}\n{}: {rerank}  |  top_k: {top_k}\n{} ({file_count}):\n  - {docs_preview}",
+        tr("Embedding", "嵌入模型"),
+        tr("Reranker", "重排模式"),
+        tr("Documents", "文档来源")
+    );
+    (detail, preview)
+}
+
+fn summarize_agent_file(path: &Path) -> (String, String) {
+    let Ok(content) = read_to_string(path) else {
+        return (String::new(), String::new());
+    };
+    let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&content) else {
+        return (String::new(), String::new());
+    };
+    let desc = val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let instr = val
+        .get("instructions")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let vars_len = val
+        .get("variables")
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let docs_len = val
+        .get("documents")
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let detail = if desc.is_empty() {
+        format!(
+            "[{vars_len} {}, {docs_len} {}]",
+            tr("vars", "变量"),
+            tr("docs", "文档")
+        )
+    } else {
+        let short: String = desc.chars().take(36).collect();
+        format!("[{short}]")
+    };
+    let instr_snippet: String = instr.chars().take(240).collect();
+    let preview = format!(
+        "{}: {}\n{}: {vars_len}  |  {}: {docs_len}\n{}:\n{instr_snippet}",
+        tr("Description", "描述"),
+        if desc.is_empty() { "-" } else { desc },
+        tr("Variables", "变量数"),
+        tr("Documents", "关联文档"),
+        tr("Instructions", "系统指令")
+    );
+    (detail, preview)
 }
 
 fn summarize_session_file(path: &Path) -> (String, usize, String, String) {

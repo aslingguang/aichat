@@ -2,6 +2,7 @@ use super::*;
 use crate::client::{
     client_config_info, fetch_models_for_client, list_client_names, Model, ModelType,
 };
+use crate::function::resolve_function_binary;
 use crate::i18n::{current_lang, tr, Lang};
 use std::time::Duration;
 
@@ -533,6 +534,104 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
                 ));
             }
         }
+    }
+
+    // 6. Tools & Agents Health Check
+    println!(
+        "\n{}",
+        tr(
+            "6. Tools & Agents Health Check:",
+            "6. 工具调用与智能体健康检查："
+        )
+    );
+    let functions_file = Config::functions_file();
+    let functions = Functions::init(&functions_file).unwrap_or_default();
+    let decls = functions.declarations();
+    let bin_dirs = vec![Config::functions_bin_dir()];
+    if decls.is_empty() {
+        println!(
+            "    {}",
+            tr(
+                "(No global functions declared in functions/functions.json)",
+                "（functions/functions.json 中未声明全局工具）"
+            )
+        );
+    } else {
+        let mut missing_bins = vec![];
+        for decl in decls {
+            if resolve_function_binary(&decl.name, &bin_dirs).is_none() {
+                missing_bins.push(decl.name.clone());
+            }
+        }
+        if missing_bins.is_empty() {
+            stats.pass(&format!(
+                "{} {} {}",
+                tr("All", "全部"),
+                decls.len(),
+                tr(
+                    "declared function(s) have matching executables in functions/bin",
+                    "个声明的工具在 functions/bin 中均有对应可执行文件"
+                )
+            ));
+        } else {
+            stats.warn(&format!(
+                "{}: {}",
+                tr(
+                    "Declared function(s) missing executable in functions/bin",
+                    "以下已声明工具在 functions/bin 中缺少可执行文件"
+                ),
+                missing_bins.join(", ")
+            ));
+        }
+
+        if cfg.function_calling
+            && cfg.use_tools.is_some()
+            && !resolved_model.supports_function_calling()
+        {
+            stats.warn(&format!(
+                "{} '{}' {}",
+                tr("Default model", "默认模型"),
+                resolved_model.id(),
+                tr(
+                    "does not declare `supports_function_calling: true` (set via `aichat-lg --update-model` if supported).",
+                    "未声明支持工具调用 (`supports_function_calling: true`)，如实际支持可通过 `aichat-lg --update-model` 开启。"
+                )
+            ));
+        }
+
+        let decl_names: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
+        for (alias, targets) in &cfg.mapping_tools {
+            let unknown: Vec<&str> = targets
+                .split(',')
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty() && !decl_names.contains(v))
+                .collect();
+            if !unknown.is_empty() {
+                stats.warn(&format!(
+                    "mapping_tools.{alias} {}: {}",
+                    tr("references undeclared tool(s)", "引用了未声明的工具名"),
+                    unknown.join(", ")
+                ));
+            }
+        }
+    }
+
+    let agents = list_agents();
+    if agents.is_empty() {
+        println!(
+            "    {}",
+            tr(
+                "(No agents discovered under functions/agents)",
+                "（functions/agents 下未发现智能体）"
+            )
+        );
+    } else {
+        stats.pass(&format!(
+            "{}: {} ({})",
+            tr("Discovered agents", "已发现智能体"),
+            agents.len(),
+            agents.join(", ")
+        ));
     }
 
     print_doctor_summary(&stats);

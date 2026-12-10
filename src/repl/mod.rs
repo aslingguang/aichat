@@ -9,13 +9,14 @@ use self::prompt::ReplPrompt;
 use crate::client::{call_chat_completions, call_chat_completions_streaming};
 use crate::config::{
     macro_execute, AgentVariables, AssertState, Config, GlobalConfig, Input, LastMessage,
-    StateFlags,
+    StateFlags, PICK_ACTION_NEW, PICK_ACTION_TEMP,
 };
 use crate::i18n::tr;
 use crate::picker::{run_picker, PickerItem, PickerOptions};
 use crate::render::render_error;
 use crate::utils::{
-    abortable_run_with_spinner, create_abort_signal, dimmed_text, set_text, temp_file, AbortSignal,
+    abortable_run_with_spinner, create_abort_signal, dimmed_text, parse_editor_command, set_text,
+    spawn_spinner, temp_file, warning_text, AbortSignal, TempFileGuard,
 };
 
 use anyhow::{bail, Context, Result};
@@ -33,7 +34,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 43]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", "显示此帮助指南", AssertState::pass()),
         ReplCommand::new(
@@ -200,6 +201,18 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
         ),
         ReplCommand::new(".macro", "Execute a macro", "执行宏命令", AssertState::pass()),
         ReplCommand::new(
+            ".tools",
+            "Inspect, create, edit, test, or toggle AI tools (function calling)",
+            "查看、创建骨架、编辑、测试或勾选启用 AI 工具（函数调用）",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".info tools",
+            "Show declared tools & function calling status",
+            "显示工具调用状态、目录路径与已声明工具清单",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
             ".file",
             "Include files, directories, URLs or commands",
             "附加文件、目录、URL 或命令输出",
@@ -244,8 +257,8 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
         ),
         ReplCommand::new(
             ".delete",
-            "Delete roles, sessions, RAGs, or agents",
-            "删除角色、会话、RAG、宏或智能体数据",
+            "Delete roles, sessions, RAGs, macros, agents, or tools",
+            "删除角色、会话、RAG、宏、智能体或工具",
             AssertState::pass(),
         ),
         ReplCommand::new(".exit", "Exit REPL", "退出交互模式", AssertState::pass()),
@@ -260,11 +273,12 @@ pub struct Repl {
     editor: Reedline,
     prompt: ReplPrompt,
     abort_signal: AbortSignal,
+    _buffer_temp_file: Option<TempFileGuard>,
 }
 
 impl Repl {
     pub fn init(config: &GlobalConfig) -> Result<Self> {
-        let editor = Self::create_editor(config)?;
+        let (editor, buffer_temp_file) = Self::create_editor(config)?;
 
         let prompt = ReplPrompt::new(config);
         let abort_signal = create_abort_signal();
@@ -274,6 +288,7 @@ impl Repl {
             editor,
             prompt,
             abort_signal,
+            _buffer_temp_file: buffer_temp_file,
         })
     }
 
@@ -310,7 +325,9 @@ impl Repl {
                             }
                         }
                         Ok(ReplAction::RebuildEditor) => {
-                            self.editor = Self::create_editor(&self.config)?;
+                            let (editor, buffer_temp_file) = Self::create_editor(&self.config)?;
+                            self.editor = editor;
+                            self._buffer_temp_file = buffer_temp_file;
                         }
                         Ok(ReplAction::Continue) => {}
                         Err(err) => {
@@ -340,7 +357,7 @@ impl Repl {
         Ok(())
     }
 
-    fn create_editor(config: &GlobalConfig) -> Result<Reedline> {
+    fn create_editor(config: &GlobalConfig) -> Result<(Reedline, Option<TempFileGuard>)> {
         let completer = ReplCompleter::new(config);
         let highlighter = ReplHighlighter::new(config);
         let menu = Self::create_menu();
@@ -356,19 +373,24 @@ impl Repl {
             .with_menu(menu)
             .with_edit_mode(edit_mode)
             .with_cursor_config(cursor_config)
-            .with_quick_completions(true)
+            .with_quick_completions(false)
             .with_partial_completions(true)
             .use_bracketed_paste(true)
             .with_validator(Box::new(ReplValidator))
             .with_ansi_colors(true);
 
+        let mut buffer_temp_file = None;
         if let Ok(cmd) = config.read().editor() {
-            let temp_file = temp_file("-repl-", ".md");
-            let command = process::Command::new(cmd);
-            editor = editor.with_buffer_editor(command, temp_file);
+            if let Ok((bin, args)) = parse_editor_command(&cmd) {
+                let guard = TempFileGuard::new(temp_file("-repl-", ".md"));
+                let mut command = process::Command::new(bin);
+                command.args(args);
+                editor = editor.with_buffer_editor(command, guard.path().to_path_buf());
+                buffer_temp_file = Some(guard);
+            }
         }
 
-        Ok(editor)
+        Ok((editor, buffer_temp_file))
     }
 
     fn extra_keybindings(keybindings: &mut Keybindings) {
@@ -394,6 +416,22 @@ impl Repl {
             KeyModifiers::CONTROL,
             KeyCode::Char('j'),
             ReedlineEvent::Edit(vec![EditCommand::InsertNewline]),
+        );
+        keybindings.add_binding(
+            KeyModifiers::NONE,
+            KeyCode::Left,
+            ReedlineEvent::UntilFound(vec![
+                ReedlineEvent::MenuLeft,
+                ReedlineEvent::Edit(vec![EditCommand::MoveLeft { select: false }]),
+            ]),
+        );
+        keybindings.add_binding(
+            KeyModifiers::NONE,
+            KeyCode::Right,
+            ReedlineEvent::UntilFound(vec![
+                ReedlineEvent::MenuRight,
+                ReedlineEvent::Edit(vec![EditCommand::MoveRight { select: false }]),
+            ]),
         );
     }
 
@@ -505,6 +543,10 @@ pub async fn run_repl_command(
                     let info = config.read().agent_info()?;
                     print!("{info}");
                 }
+                Some("tools") => {
+                    let info = config.read().tools_info();
+                    println!("{info}");
+                }
                 Some(_) => unknown_command()?,
                 None => {
                     let output = config.read().sysinfo()?;
@@ -548,7 +590,7 @@ pub async fn run_repl_command(
                 Some(text) => {
                     config.write().use_prompt(text)?;
                 }
-                None => println!("Usage: .prompt <text>..."),
+                None => println!("{}", tr("Usage: .prompt <text>...", "用法：.prompt <临时系统提示词>...")),
             },
             ".role" => match args {
                 Some(args) => match args.split_once(['\n', ' ']) {
@@ -575,9 +617,26 @@ pub async fn run_repl_command(
                 config.write().use_session(args)?;
                 Config::maybe_autoname_session(config.clone());
             }
-            ".rag" => {
-                Config::use_rag(config, args, abort_signal.clone()).await?;
-            }
+            ".rag" => match args {
+                Some(name) => {
+                    Config::use_rag(config, Some(name), abort_signal.clone()).await?;
+                }
+                None => {
+                    let picked = config.read().pick_rag_or_action()?;
+                    match picked {
+                        Some(v) if v == PICK_ACTION_TEMP => {
+                            Config::use_rag(config, None, abort_signal.clone()).await?;
+                        }
+                        Some(v) if v == PICK_ACTION_NEW => {
+                            let _ = Config::add_rag(config, None, &[], abort_signal.clone()).await?;
+                        }
+                        Some(name) => {
+                            Config::use_rag(config, Some(&name), abort_signal.clone()).await?;
+                        }
+                        None => {}
+                    }
+                }
+            },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
                     let (new_args, _) = split_args_text(args.unwrap_or_default(), cfg!(windows));
@@ -592,7 +651,13 @@ pub async fn run_repl_command(
                         .map(|(key, value)| (key.to_string(), value.to_string()))
                         .collect();
                     if variables.len() != variable_pairs.len() {
-                        bail!("Some variable values are not key=value pairs");
+                        bail!(
+                            "{}",
+                            tr(
+                                "Some variable values are not key=value pairs",
+                                "部分变量参数格式无效，请使用 key=value 形式"
+                            )
+                        );
                     }
                     if !variables.is_empty() {
                         config.write().agent_variables = Some(variables);
@@ -604,11 +669,17 @@ pub async fn run_repl_command(
                     ret?;
                 }
                 None => {
-                    let picked = config.read().pick_item("agent", None)?;
-                    if let Some(agent_name) = picked {
-                        Config::use_agent(config, &agent_name, None, abort_signal.clone()).await?;
-                    } else {
-                        println!(r#"Usage: .agent <agent-name> [session-name] [key=value]..."#);
+                    let picked = config.read().pick_agent_or_action()?;
+                    match picked {
+                        Some(v) if v == PICK_ACTION_NEW => {
+                            let created = config.read().add_agent(None)?;
+                            Config::use_agent(config, &created, None, abort_signal.clone()).await?;
+                        }
+                        Some(agent_name) => {
+                            Config::use_agent(config, &agent_name, None, abort_signal.clone())
+                                .await?;
+                        }
+                        None => {}
                     }
                 }
             },
@@ -616,7 +687,7 @@ pub async fn run_repl_command(
                 Some(id) => {
                     let mut text = None;
                     if let Some(agent) = config.read().agent.as_ref() {
-                        for (i, value) in agent.conversation_staters().iter().enumerate() {
+                        for (i, value) in agent.conversation_starters().iter().enumerate() {
                             if (i + 1).to_string() == id {
                                 text = Some(value.clone());
                             }
@@ -629,7 +700,13 @@ pub async fn run_repl_command(
                             ask(config, abort_signal.clone(), input, true).await?;
                         }
                         None => {
-                            bail!("Invalid starter value");
+                            bail!(
+                                "{}",
+                                tr(
+                                    "Invalid starter index. Run `.starter` to list available starters.",
+                                    "无效的开场白序号。输入 `.starter` 查看可用列表。"
+                                )
+                            );
                         }
                     }
                 }
@@ -646,12 +723,24 @@ pub async fn run_repl_command(
                     config.write().save_session(name)?;
                 }
                 _ => {
-                    println!(r#"Usage: .save <role|session> [name]"#)
+                    println!(
+                        "{}",
+                        tr(
+                            "Usage: .save <role|session> [name]",
+                            "用法：.save <role|session> [名称]"
+                        )
+                    )
                 }
             },
             ".edit" => {
                 if config.read().macro_flag {
-                    bail!("Cannot perform this operation because you are in a macro")
+                    bail!(
+                        "{}",
+                        tr(
+                            "Cannot perform this operation because you are in a macro",
+                            "宏执行过程中不允许调用 .edit 命令"
+                        )
+                    )
                 }
                 match args {
                     Some("config") => {
@@ -670,7 +759,13 @@ pub async fn run_repl_command(
                         config.write().edit_agent_config()?;
                     }
                     _ => {
-                        println!(r#"Usage: .edit <config|role|session|rag-docs|agent-config>"#)
+                        println!(
+                            "{}",
+                            tr(
+                                "Usage: .edit <config|role|session|rag-docs|agent-config>",
+                                "用法：.edit <config|role|session|rag-docs|agent-config>"
+                            )
+                        )
                     }
                 }
             }
@@ -688,7 +783,10 @@ pub async fn run_repl_command(
                     );
                 }
                 _ => {
-                    println!(r#"Usage: .compress session"#)
+                    println!(
+                        "{}",
+                        tr("Usage: .compress session", "用法：.compress session")
+                    )
                 }
             },
             ".empty" => match args {
@@ -696,7 +794,7 @@ pub async fn run_repl_command(
                     config.write().empty_session()?;
                 }
                 _ => {
-                    println!(r#"Usage: .empty session"#)
+                    println!("{}", tr("Usage: .empty session", "用法：.empty session"))
                 }
             },
             ".rebuild" => match args {
@@ -704,7 +802,7 @@ pub async fn run_repl_command(
                     Config::rebuild_rag(config, abort_signal.clone()).await?;
                 }
                 _ => {
-                    println!(r#"Usage: .rebuild rag"#)
+                    println!("{}", tr("Usage: .rebuild rag", "用法：.rebuild rag"))
                 }
             },
             ".sources" => match args {
@@ -713,7 +811,7 @@ pub async fn run_repl_command(
                     println!("{output}");
                 }
                 _ => {
-                    println!(r#"Usage: .sources rag"#)
+                    println!("{}", tr("Usage: .sources rag", "用法：.sources rag"))
                 }
             },
             ".macro" => match split_first_arg(args) {
@@ -725,11 +823,72 @@ pub async fn run_repl_command(
                     }
                 }
                 None => {
-                    let picked = config.read().pick_item("macro", None)?;
-                    if let Some(name) = picked {
-                        macro_execute(config, &name, None, abort_signal.clone()).await?;
-                    } else {
-                        println!("Usage: .macro <name> <text>...");
+                    let picked = config.read().pick_macro_or_action()?;
+                    match picked {
+                        Some(v) if v == PICK_ACTION_NEW => {
+                            let _ = config.read().add_macro_returning_name(None)?;
+                        }
+                        Some(name) => {
+                            macro_execute(config, &name, None, abort_signal.clone()).await?;
+                        }
+                        None => {}
+                    }
+                }
+            },
+            ".tools" => match split_first_arg(args) {
+                Some(("info" | "list", _)) => {
+                    println!("{}", config.read().tools_info());
+                }
+                Some(("add", name)) => {
+                    let _ = Config::add_tool(config, name)?;
+                }
+                Some(("update" | "edit", name)) => {
+                    Config::update_tool(config, name)?;
+                }
+                Some(("test", name)) => {
+                    Config::test_tool(config, name, abort_signal.clone()).await?;
+                }
+                Some(("delete" | "rm", name)) => {
+                    Config::delete_tool(config, name)?;
+                }
+                Some(("off" | "null" | "none", _)) => {
+                    config.write().set_use_tools(None);
+                    println!(
+                        "✓ {}",
+                        tr("Disabled tools for current session.", "已关闭当前会话的工具调用。")
+                    );
+                }
+                Some(_) => {
+                    let spec = args.unwrap_or_default().trim();
+                    {
+                        let mut cfg = config.write();
+                        cfg.function_calling = true;
+                        cfg.set_use_tools(Some(spec.to_string()));
+                    }
+                    println!(
+                        "✓ {} use_tools = {spec}",
+                        tr("Enabled tools:", "已启用工具：")
+                    );
+                }
+                None => {
+                    if let Some(selected) = Config::pick_tools_interactive(config)? {
+                        if selected == "null" {
+                            config.write().set_use_tools(None);
+                            println!(
+                                "✓ {}",
+                                tr("Disabled tools for current session.", "已关闭当前会话的工具调用。")
+                            );
+                        } else {
+                            {
+                                let mut cfg = config.write();
+                                cfg.function_calling = true;
+                                cfg.set_use_tools(Some(selected.clone()));
+                            }
+                            println!(
+                                "✓ {} use_tools = {selected}",
+                                tr("Enabled tools:", "已启用工具：")
+                            );
+                        }
                     }
                 }
             },
@@ -747,15 +906,24 @@ pub async fn run_repl_command(
                     ask(config, abort_signal.clone(), input, true).await?;
                 }
                 None => println!(
-                    r#"Usage: .file <file|dir|url|cmd|loader:resource|%%>... [-- <text>...]
-
-.file /tmp/file.txt
-.file src/ Cargo.toml -- analyze
-.file https://example.com/file.txt -- summarize
-.file https://example.com/image.png -- recognize text
-.file `git diff` -- Generate git commit message
-.file jina:https://example.com
-.file %% -- translate last reply to english"#
+                    "{}",
+                    tr(
+                        "Usage: .file <file|dir|url|cmd|loader:resource|%%>... [-- <text>...]\n\n\
+.file /tmp/file.txt\n\
+.file src/ Cargo.toml -- analyze\n\
+.file https://example.com/file.txt -- summarize\n\
+.file https://example.com/image.png -- recognize text\n\
+.file `git diff` -- Generate git commit message\n\
+.file jina:https://example.com\n\
+.file %% -- translate last reply to english",
+                        "用法：.file <文件|目录|URL|`命令`|加载器:资源|%%>... [-- <提问文本>...]\n\n\
+.file ./README.md\n\
+.file src/ Cargo.toml -- 分析项目结构\n\
+.file https://example.com/doc.txt -- 总结内容\n\
+.file ./screenshot.png -- 识别图中文字\n\
+.file `git diff` -- 生成 Git 提交信息\n\
+.file %% -- 把上一条回复翻译成英文"
+                    )
                 ),
             },
             ".continue" => {
@@ -769,7 +937,10 @@ pub async fn run_repl_command(
                     .cloned()
                 {
                     Some(v) => v,
-                    None => bail!("Unable to continue the response"),
+                    None => bail!(
+                        "{}",
+                        tr("Unable to continue the response", "无法继续生成上一条回复")
+                    ),
                 };
                 input.set_continue_output(&output);
                 ask(config, abort_signal.clone(), input, true).await?;
@@ -910,8 +1081,8 @@ pub async fn run_repl_command(
                     println!(
                         "{}",
                         tr(
-                            "Usage: .delete <role|session|rag|macro|agent-data>",
-                            "用法：.delete <role|session|rag|macro|agent-data>"
+                            "Usage: .delete <role|session|rag|macro|agent|agent-data|tool>",
+                            "用法：.delete <role|session|rag|macro|agent|agent-data|tool>"
                         )
                     )
                 }
@@ -973,12 +1144,22 @@ pub async fn run_repl_command(
     Ok(ReplAction::Continue)
 }
 
-#[async_recursion::async_recursion]
 async fn ask(
+    config: &GlobalConfig,
+    abort_signal: AbortSignal,
+    input: Input,
+    with_embeddings: bool,
+) -> Result<()> {
+    ask_with_round(config, abort_signal, input, with_embeddings, 0).await
+}
+
+#[async_recursion::async_recursion]
+async fn ask_with_round(
     config: &GlobalConfig,
     abort_signal: AbortSignal,
     mut input: Input,
     with_embeddings: bool,
+    tool_round: usize,
 ) -> Result<()> {
     if input.is_empty() {
         return Ok(());
@@ -986,8 +1167,19 @@ async fn ask(
     if with_embeddings {
         input.use_embeddings(abort_signal.clone()).await?;
     }
-    while config.read().is_compressing_session() {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    if config.read().is_compressing_session() {
+        let spinner = spawn_spinner(tr(
+            "Waiting for session compression",
+            "正在等待后台会话压缩完成",
+        ));
+        while config.read().is_compressing_session() {
+            if abort_signal.aborted() {
+                spinner.stop();
+                bail!("Aborted.");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        spinner.stop();
     }
 
     let client = input.create_client()?;
@@ -1001,11 +1193,26 @@ async fn ask(
         .write()
         .after_chat_completion(&input, &output, &tool_results)?;
     if !tool_results.is_empty() {
-        ask(
+        let max_rounds = config.read().max_tool_rounds;
+        if max_rounds > 0 && tool_round + 1 >= max_rounds {
+            println!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {}",
+                    tr(
+                        "Reached max_tool_rounds limit; stopping further tool calls.",
+                        "已达到最大工具调用轮数上限 (max_tool_rounds)，停止继续调用工具。"
+                    )
+                ))
+            );
+            return Ok(());
+        }
+        ask_with_round(
             config,
             abort_signal,
             input.merge_tool_results(output, tool_results),
             false,
+            tool_round + 1,
         )
         .await
     } else {

@@ -317,6 +317,14 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
         example: "5",
     },
     ConfigGuidance {
+        key: "rag_min_score",
+        effect_en: "Minimum similarity / BM25 score required for a retrieved RAG chunk to be kept.",
+        effect_zh: "RAG 检索结果的最低相似度 / BM25 得分过滤阈值，低于此值的片段将被丢弃。",
+        recommend_en: "`0.0` (default) keeps all top_k hits; raise to `0.2`–`0.4` to filter noisy irrelevant chunks.",
+        recommend_zh: "默认 0.0 保留全部 top_k 命中；如噪声片段较多，可尝试设为 0.2–0.4。",
+        example: "0.25",
+    },
+    ConfigGuidance {
         key: "rag_chunk_size",
         effect_en: "Maximum character length of each split document chunk when indexing a RAG knowledge base.",
         effect_zh: "RAG 切分文档时每个知识块的最大字符长度。",
@@ -356,6 +364,46 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
         recommend_en: "`null` by default (saves prompt tokens); enable specific safe aliases like `web_search` or `fs` as needed.",
         recommend_zh: "日常建议留 null 节省工具描述 Token；有固定需求可按需开启如 `web_search` 或工具别名。",
         example: "fs,web_search",
+    },
+    ConfigGuidance {
+        key: "max_tool_rounds",
+        effect_en: "Maximum recursive tool-calling rounds per user turn (`0` disables the limit).",
+        effect_zh: "单轮提问允许的最大工具调用递归轮数（设为 `0` 表示不限制），防止死循环消耗额度。",
+        recommend_en: "`8` (default) handles multi-step workflows safely; raise to `16` for complex agents.",
+        recommend_zh: "默认 8 足以覆盖大多数多步任务；复杂智能体可适当调至 16。",
+        example: "8",
+    },
+    ConfigGuidance {
+        key: "tool_timeout",
+        effect_en: "Per-tool subprocess execution timeout in seconds (`0` disables timeout).",
+        effect_zh: "单个外部工具子进程的最大执行超时秒数（`0` 表示不超时），超时自动终止并回收进程。",
+        recommend_en: "`60` seconds (default) prevents hung scripts from blocking the session.",
+        recommend_zh: "推荐默认 60 秒；如工具需要运行长构建脚本，可按需调大至 180–300。",
+        example: "60",
+    },
+    ConfigGuidance {
+        key: "tool_error_feedback",
+        effect_en: "When a tool fails or times out, feeds the error JSON back to the LLM so it can self-correct instead of aborting the turn.",
+        effect_zh: "工具执行报错或超时时，将错误信息包装为 JSON 回灌给模型自纠，而非直接中止整轮对话。",
+        recommend_en: "`true` (default) improves agent resilience; set `false` for strict fail-fast automation.",
+        recommend_zh: "推荐保持 true 提高智能体容错率；严格自动化脚本需遇错即停时可设为 false。",
+        example: "true",
+    },
+    ConfigGuidance {
+        key: "tool_fallback_stdout",
+        effect_en: "Reads tool stdout as the tool result when `$LLM_OUTPUT` is not created or empty.",
+        effect_zh: "当工具未写入 `$LLM_OUTPUT` 临时文件时，自动回退读取子进程的标准输出 (`stdout`) 作为结果。",
+        recommend_en: "`false` (default) keeps strict `$LLM_OUTPUT` semantics; enable `true` for quick shell scripts.",
+        recommend_zh: "默认 false 严格兼容 `$LLM_OUTPUT` 约定；希望直接把普通脚本 stdout 当结果时可开启 true。",
+        example: "false",
+    },
+    ConfigGuidance {
+        key: "tool_concurrency",
+        effect_en: "Maximum number of independent tool calls executed concurrently within a single model turn.",
+        effect_zh: "模型单次返回多个独立工具调用时的最大并发执行数（`1` 表示严格串行）。",
+        recommend_en: "`4` (default) speeds up parallel file/API lookups; set `1` if tools require interactive stdin.",
+        recommend_zh: "默认 4 可显著加速多文件/多接口并发查询；若工具需要交互式 stdin 请设为 1。",
+        example: "4",
     },
     ConfigGuidance {
         key: "mapping_tools",
@@ -413,6 +461,22 @@ pub const CONFIG_GUIDANCE: &[ConfigGuidance] = &[
         recommend_en: "`auto` (default) gives fast inline lists for short options and rich preview pickers for models/settings.",
         recommend_zh: "默认推荐 auto：短选项秒出轻量行内列表，模型/配置项等复杂列表自动唤起带预览的模糊选择器。",
         example: "auto",
+    },
+    ConfigGuidance {
+        key: "retry_limit",
+        effect_en: "Number of automatic backoff retries on transient HTTP errors (429 rate limits, 5xx, connection resets).",
+        effect_zh: "遇到 429 限流、5xx 服务端错误或连接重置等瞬态故障时的自动退避重试次数（流式仅首字节前重试）。",
+        recommend_en: "`2` (default) smooths out momentary API hiccups; set `0` to disable retries.",
+        recommend_zh: "推荐默认 2 次自动重试；需要立即暴露错误时可设为 0。",
+        example: "2",
+    },
+    ConfigGuidance {
+        key: "show_usage",
+        effect_en: "Prints a dimmed footer line with input/output tokens, latency, and tok/s after each completion on a TTY.",
+        effect_zh: "在终端每轮回复结束后以淡色小字显示输入/输出 Token 用量、耗时与生成速率 (tok/s)。",
+        recommend_en: "`false` for minimal output; enable `true` when benchmarking local LLMs or monitoring API token spend.",
+        recommend_zh: "追求极简输出保持 false；调优本地模型速度或关注 API Token 消耗时强烈建议开启 true。",
+        example: "true",
     },
 ];
 
@@ -987,11 +1051,13 @@ pub fn apply_config_preset(config: &GlobalConfig, preset_arg: Option<&str>) -> R
     }
 
     if preset_arg.is_none() && *IS_STDOUT_TERMINAL {
-        let ok = Confirm::new(tr(
-            "Apply and save these settings to config.yaml?",
-            "确认应用并保存以上设置到 config.yaml？",
-        ))
-        .with_default(true)
+        let ok = localized_confirm(
+            tr(
+                "Apply and save these settings to config.yaml?",
+                "确认应用并保存以上设置到 config.yaml？",
+            ),
+            true,
+        )
         .prompt()?;
         if !ok {
             println!("{}", tr("Canceled.", "已取消。"));
@@ -1063,11 +1129,13 @@ pub fn save_current_as_preset(
 
     let preset_path = Config::preset_file(&name);
     if preset_path.exists() && interactive {
-        let overwrite = Confirm::new(&format!(
-            "{} '{name}'?",
-            tr("Preset already exists. Overwrite", "预设已存在，是否覆盖")
-        ))
-        .with_default(false)
+        let overwrite = localized_confirm(
+            &format!(
+                "{} '{name}'?",
+                tr("Preset already exists. Overwrite", "预设已存在，是否覆盖")
+            ),
+            false,
+        )
         .prompt()?;
         if !overwrite {
             println!("{}", tr("Canceled.", "已取消。"));
@@ -1373,6 +1441,22 @@ pub fn print_guide(topic: Option<&str>) -> Result<()> {
             print_guide_repl();
             Ok(())
         }
+        Some("rag") => {
+            print_guide_rag();
+            Ok(())
+        }
+        Some("agent") | Some("agents") => {
+            print_guide_agent();
+            Ok(())
+        }
+        Some("macro") | Some("macros") => {
+            print_guide_macro();
+            Ok(())
+        }
+        Some("tools") | Some("tool") | Some("functions") | Some("function") => {
+            print_guide_tools();
+            Ok(())
+        }
         Some("workflows") | Some("workflow") => {
             print_guide_workflows();
             Ok(())
@@ -1386,11 +1470,19 @@ pub fn print_guide(topic: Option<&str>) -> Result<()> {
             println!();
             print_guide_repl();
             println!();
+            print_guide_rag();
+            println!();
+            print_guide_agent();
+            println!();
+            print_guide_macro();
+            println!();
+            print_guide_tools();
+            println!();
             print_guide_workflows();
             Ok(())
         }
         Some(other) => bail!(
-            "{} '{other}'. {}: quickstart, providers, config, repl, workflows, all",
+            "{} '{other}'. {}: quickstart, providers, config, repl, rag, agent, macro, tools, workflows, all",
             tr("Unknown guide topic:", "未知的指南主题："),
             tr("Supported topics", "支持主题")
         ),
@@ -1537,10 +1629,38 @@ fn print_guide_overview() {
         )
     );
     println!(
+        "  aichat-lg --guide rag              # {}",
+        tr(
+            "RAG knowledge base step-by-step & reranker vs RRF",
+            "RAG 知识库手把手教程与 Reranker / RRF 说明"
+        )
+    );
+    println!(
+        "  aichat-lg --guide agent            # {}",
+        tr(
+            "AI Agent step-by-step (create, configure, variables & tools)",
+            "智能体 (Agent) 创建、配置、变量与工具教程"
+        )
+    );
+    println!(
+        "  aichat-lg --guide macro            # {}",
+        tr(
+            "Macro step-by-step (reusable workflows & dry-run)",
+            "宏 (Macro) 工作流编写、交互填参与预览教程"
+        )
+    );
+    println!(
+        "  aichat-lg --guide tools            # {}",
+        tr(
+            "Function calling & tools config guide (functions.json + functions/bin/ skeleton)",
+            "工具/函数调用配置指南（functions.json + functions/bin/ 脚本骨架）"
+        )
+    );
+    println!(
         "  aichat-lg --guide workflows        # {}",
         tr(
-            "Roles, sessions, RAG, macros, agents & local server",
-            "角色、会话、RAG、宏、智能体与本地 API 服务"
+            "When to use Role vs Session vs RAG vs Agent vs Macro",
+            "Role / Session / RAG / Agent / Macro 选型对比与总览"
         )
     );
     println!(
@@ -1793,102 +1913,513 @@ fn print_guide_repl() {
     );
 }
 
+fn print_guide_rag() {
+    println!(
+        "{}\n",
+        tr(
+            "=== RAG Knowledge Base Walkthrough (Chat with Local Docs & Web) ===",
+            "=== RAG 知识库上手教程（基于本地文档/网页精准问答） ==="
+        )
+    );
+    println!(
+        "{}",
+        tr(
+            "What is RAG? It splits your files/URLs into chunks, embeds them locally into a reusable index, and retrieves relevant snippets before answering.",
+            "什么是 RAG？把本地文件、目录或网页切分并向量化存档；提问时自动检索最相关片段再交给大模型回答，大幅减少幻觉。"
+        )
+    );
+    println!(
+        "\n{}",
+        tr("1. Prerequisites (1-time):", "1. 前置准备（只需一次）：")
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Ensure at least one model has `type: embedding` (run `aichat-lg --update-models` or `--update-model`).",
+            "确保已配置至少一个 `type: embedding` 嵌入模型（可运行 `aichat-lg --update-models` 自动识别或 `--update-model` 修改类型）。"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Optional Reranker: if you have a `type: reranker` model, RAG asks whether to enable it; otherwise Vector + CJK-aware BM25 RRF fusion is used automatically.",
+            "可选 Reranker（重排模型）：若有 `type: reranker` 模型，建库向导会提示选择；未配置时自动采用「向量 + 中英文 BM25 的 RRF 混合融合」，无需强制配置。"
+        )
+    );
+    println!("\n{}", tr("2. Quickest Way to Start:", "2. 3 步快速上手："));
+    println!(
+        "  aichat-lg --rag                        # {}",
+        tr(
+            "Pick an existing RAG, create a new named RAG, or start a temp RAG",
+            "交互选择已有知识库、新建命名知识库，或开启临时知识库"
+        )
+    );
+    println!(
+        "  aichat-lg --add-rag [NAME]             # {}",
+        tr(
+            "Guided wizard to create & index a new named RAG",
+            "向导式创建新的持久化 RAG 知识库"
+        )
+    );
+    println!(
+        "  aichat-lg --rag docs --init-rag -f ./docs  # {}",
+        tr(
+            "Non-interactive script/CI build from files or dirs",
+            "非交互一键建库（适合脚本/自动化）"
+        )
+    );
+    println!(
+        "  aichat-lg --rag docs \"summarize API\"  # {}",
+        tr(
+            "Single-shot query against an existing RAG",
+            "单次命令行基于已有知识库提问"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "3. Useful Commands Inside RAG REPL:",
+            "3. 进入 RAG 后的高频点命令："
+        )
+    );
+    println!(
+        "  .sources rag                           # {}",
+        tr(
+            "Inspect exact files/chunks cited in last answer",
+            "查看上一条回答引用的具体文件与分块"
+        )
+    );
+    println!(
+        "  .edit rag-docs                         # {}",
+        tr(
+            "Add or remove source files/URLs and incrementally re-index",
+            "增删文档/网址来源并增量更新索引"
+        )
+    );
+    println!(
+        "  .rebuild rag                           # {}",
+        tr(
+            "Full re-index after local files changed",
+            "文档内容变更后强制全量重建索引"
+        )
+    );
+    println!(
+        "  .set rag_reranker_model <id|null>      # {}",
+        tr(
+            "Toggle reranker on/off at runtime (add `--save` to persist)",
+            "运行时开启/关闭重排模型（加 `--save` 持久化）"
+        )
+    );
+    println!(
+        "  .set rag_top_k 8 / .set rag_min_score 0.2  # {}",
+        tr(
+            "Tune recall count and minimum relevance filter",
+            "调整召回片段数与最低相关性过滤阈值"
+        )
+    );
+    println!(
+        "  .exit rag                              # {}",
+        tr("Leave RAG mode", "退出 RAG 知识库模式")
+    );
+}
+
+fn print_guide_agent() {
+    println!(
+        "{}\n",
+        tr(
+            "=== AI Agent Walkthrough (Instructions + Tools + Private RAG) ===",
+            "=== 智能体 (Agent) 上手教程（专属人设 + 专用工具 + 专属知识库） ==="
+        )
+    );
+    println!(
+        "{}",
+        tr(
+            "What is an Agent? Unlike a simple Role (prompt only), an Agent bundles system instructions, optional template variables, conversation starters, private RAG docs, and isolated sessions/tools.",
+            "什么是 Agent？相比普通 Role（仅提示词），Agent 把「系统指令 + 参数变量 + 开场白 + 专属工具 + 专属知识库 + 隔离会话」打包成独立可复用助手。"
+        )
+    );
+    println!("\n{}", tr("1. Create & Launch:", "1. 创建与启动："));
+    println!(
+        "  aichat-lg --add-agent [NAME]           # {}",
+        tr(
+            "Interactive wizard: creates functions/agents/<name>/index.yaml",
+            "向导式创建新智能体（自动生成 functions/agents/<名>/index.yaml）"
+        )
+    );
+    println!(
+        "  aichat-lg -a                           # {}",
+        tr(
+            "Fuzzy-pick an agent (guides creation if none exist yet)",
+            "模糊选择并启动智能体（暂无时会引导创建第一个）"
+        )
+    );
+    println!(
+        "  aichat-lg -a coder -s proj1            # {}",
+        tr(
+            "Launch agent 'coder' with an isolated session 'proj1'",
+            "启动智能体并挂载专属隔离会话"
+        )
+    );
+    println!(
+        "  aichat-lg --update-agent-config [NAME] # {}",
+        tr(
+            "Tune agent model, temperature, use_tools, prelude & default variables",
+            "配置该智能体专属模型、温度、工具白名单、默认会话与默认变量"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "2. Commands Inside Agent REPL:",
+            "2. 进入智能体后的高频点命令："
+        )
+    );
+    println!(
+        "  .starter [N]                           # {}",
+        tr(
+            "List or run preset conversation starter #N",
+            "查看或一键发送第 N 条预设开场白"
+        )
+    );
+    println!(
+        "  .info agent / .edit agent-config       # {}",
+        tr(
+            "Inspect agent config or edit its config.yaml",
+            "查看智能体详情或编辑其 config.yaml"
+        )
+    );
+    println!(
+        "  .exit agent                            # {}",
+        tr(
+            "Leave agent mode (Agent is mutually exclusive with .role/.rag)",
+            "退出智能体模式（智能体与普通角色/独立 RAG 互斥）"
+        )
+    );
+}
+
+fn print_guide_macro() {
+    println!(
+        "{}\n",
+        tr(
+            "=== Macro Walkthrough (Reusable Multi-Step Command Workflows) ===",
+            "=== 宏 (Macro) 上手教程（固化多步命令与提问模板） ==="
+        )
+    );
+    println!(
+        "{}",
+        tr(
+            "What is a Macro? A named YAML script of REPL commands (`.set`, `.file`, `.role`, ...) and prompts with `{{var}}` placeholders. Great for repeatable tasks like code review or translation.",
+            "什么是 Macro？把一串重复执行的 REPL 命令（如 `.set`、`.file`、提问文本）和 `{{变量}}` 参数保存成命名模板，随时一键复用。"
+        )
+    );
+    println!("\n{}", tr("1. Create & Run:", "1. 创建与运行："));
+    println!(
+        "  aichat-lg --add-macro [NAME]           # {}",
+        tr(
+            "Guided wizard: define variables (`rest: true` captures trailing text) & steps",
+            "向导式创建宏（定义参数变量与步骤命令，支持 `rest: true` 吸收剩余文本）"
+        )
+    );
+    println!(
+        "  aichat-lg --macro                      # {}",
+        tr(
+            "Fuzzy-pick a macro with step preview (missing variables prompt interactively!)",
+            "模糊选择并预览步骤后执行（缺少必填变量会自动弹窗提示填写！）"
+        )
+    );
+    println!(
+        "  aichat-lg --macro translate zh \"hello\" # {}",
+        tr(
+            "Pass positional variables directly from CLI",
+            "命令行直接按位置传入宏参数执行"
+        )
+    );
+    println!(
+        "  aichat-lg --dry-run --macro translate zh \"hi\"  # {}",
+        tr(
+            "Preview all interpolated steps without calling the LLM",
+            "仅预览展开后的全部步骤，不真正调用模型或执行命令"
+        )
+    );
+    println!(
+        "  git diff | aichat-lg --macro review    # {}",
+        tr(
+            "Pipe stdin into the last macro variable",
+            "通过管道把标准输入传给宏处理"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "2. Minimal Example (`macros/translate.yaml`):",
+            "2. 最小示例（`macros/translate.yaml`）："
+        )
+    );
+    println!("  variables:");
+    println!("    - name: lang");
+    println!("      default: zh");
+    println!("    - name: input");
+    println!("      rest: true");
+    println!("  steps:");
+    println!("    - \".set temperature 0.2\"");
+    println!("    - \"Translate the following into {{{{lang}}}}:\\n{{{{input}}}}\"");
+}
+
+fn print_guide_tools() {
+    println!(
+        "{}\n",
+        tr(
+            "=== Function Calling & AI Tools Guide ===",
+            "=== 工具调用 / 函数调用 (Function Calling) 配置与使用指南 ==="
+        )
+    );
+    println!(
+        "{}",
+        tr(
+            "How it works (compatible with upstream aichat): every tool consists of TWO parts under `<config_dir>/functions/`:",
+            "核心原理（与原版 aichat 完全一致）：每个工具由配置目录 `functions/` 下的两部分组成："
+        )
+    );
+    println!(
+        "  1) functions/functions.json   — {}",
+        tr(
+            "JSON Schema declarations (tool name, description & parameters) sent to the LLM.",
+            "工具声明文件（名称、功能描述、参数 JSON Schema），发送给大模型决定何时调用。"
+        )
+    );
+    println!(
+        "  2) functions/bin/<tool_name>  — {}",
+        tr(
+            "Single script/executable per tool (Windows: `.py`/`.ps1`/`.cmd`; Unix/macOS: `.sh`/`.py` or executable), auto-dispatched by extension.",
+            "每个工具对应单个脚本/可执行文件（Windows 可选 `.py`/`.ps1`/`.cmd`，Linux/macOS 可选 `.sh`/`.py` 或无后缀可执行文件），按后缀自动匹配解释器执行。"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "1. Standard 4-Step Workflow:",
+            "1. 标准 4 步配置与使用流程："
+        )
+    );
+    println!(
+        "  Step 1) aichat-lg --add-tool [NAME]                   # {}",
+        tr(
+            "Fill in description, parameters (+ optional CLI flags like `-p`) & optional target script path -> generates functions.json & a runnable single-file script in functions/bin/",
+            "填写描述、参数（可选填对应命令行选项如 `-p`，回车为位置参数）与实际工具路径 → 自动写入 functions.json 并在 functions/bin/ 生成完整可运行单文件脚本"
+        )
+    );
+    println!(
+        "          {}",
+        tr(
+            "(or edit functions.json manually -> run `aichat-lg --update-tool` and choose 'Regenerate script skeleton')",
+            "（或先手改 functions.json，再运行 `aichat-lg --update-tool` 选择「根据 functions.json 重新生成脚本骨架」）"
+        )
+    );
+    println!(
+        "  Step 2) aichat-lg --update-tool [NAME]                # {}",
+        tr(
+            "Edit the generated skeleton (or regenerate it from functions.json): pass extracted parameter variables to your real tool/API and write the result to `$LLM_OUTPUT`",
+            "编辑骨架文件（或从 functions.json 重新生成骨架）：把已提取好的参数变量传给真正的工具/API，并将最终结果写入 `$LLM_OUTPUT`"
+        )
+    );
+    println!(
+        "  Step 3) aichat-lg --test-tool <NAME>                  # {}",
+        tr(
+            "Test locally with 0 tokens to verify parameter extraction & `$LLM_OUTPUT` output",
+            "本地免费测试（0 Token），输入测试参数确认脚本执行与返回值正常"
+        )
+    );
+    println!(
+        "  Step 4) aichat-lg --use-tools <NAME|all> \"question\"   # {}",
+        tr(
+            "Enable tool(s) for a single run (alias: `--tools`; omit value to pick interactively)",
+            "命令行单次启用工具提问（别名 `--tools`；省略工具名则交互勾选）"
+        )
+    );
+    println!(
+        "          aichat-lg  ->  .tools  ->  ask naturally      # {}",
+        tr(
+            "Or toggle tools inside REPL (`.tools` / `.tools all` / `.tools update` / `.tools off` / `.info tools`)",
+            "或在 REPL 中用 `.tools`（/ `.tools all` / `.tools update` / `.tools off` / `.info tools`）动态管理与开关"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "2. Manual functions.json Edit & Runtime Contract:",
+            "2. 手改 functions.json 重生骨架与运行契约："
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Regenerate skeleton anytime: run `aichat-lg --update-tool [NAME]` and pick 'Regenerate script skeleton from functions.json'.",
+            "手改 functions.json 后重新生成骨架：运行 `aichat-lg --update-tool [工具名]`，在交互菜单中选择「根据 functions.json 重新生成脚本骨架」即可。"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "CLI flag & target binding: map params to flags (e.g. `province` -> `-p`, `city` -> positional, `indices` -> `--indices`) and supply the real tool path (e.g. `D:\\tools\\weather.py`) to auto-generate the complete runnable command without polluting `functions.json`.",
+            "选项映射与目标路径自动组装：如 `province` 对应 `-p`、`city` 无选项（位置参数）、`indices` 对应布尔开关 `--indices`，再填入实际工具路径（如 `D:\\tools\\weather.py`），自动生成完整可用命令且不污染 `functions.json` 标准格式。"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Single JSON contract (`LLM_ARGS` + `$1`/`%1`): compatible with upstream `sigoden/aichat` & `sigoden/llm-functions`. Generated skeletons parse `LLM_ARGS` into local variables (`city`, `source`, ...) automatically.",
+            "统一 JSON 契约（`LLM_ARGS` + 首参 `$1`/`%1`）：完全兼容原版 `sigoden/aichat` 与 `sigoden/llm-functions`；生成的脚本自动从 `LLM_ARGS` 解析出各参数变量并按选项拼接执行。"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Output contract (`LLM_OUTPUT`): write the tool's return text to `$LLM_OUTPUT` (`%LLM_OUTPUT%`), or enable `tool_fallback_stdout: true` to read stdout.",
+            "统一输出契约（`LLM_OUTPUT`）：将工具返回结果写入 `$LLM_OUTPUT`（`%LLM_OUTPUT%`）指定的文件，或开启 `tool_fallback_stdout: true` 直接读取标准输出。"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Using existing `llm-functions` tools: copy `functions.json` and `functions/bin/` directly into `<config_dir>/functions/` — native binaries, `.cmd`, and extensionless scripts are prioritized automatically.",
+            "复用现有 `llm-functions` 工具：直接把 `functions.json` 与 `functions/bin/` 放入配置目录即可无缝运行（优先匹配原生可执行文件与 `.cmd`/`.exe`）。"
+        )
+    );
+    println!(
+        "\n{}",
+        tr(
+            "3. Management, Persistence & Troubleshooting:",
+            "3. 日常管理、持久化与排错："
+        )
+    );
+    println!(
+        "  aichat-lg --list-tools / --delete-tool [NAME]         # {}",
+        tr(
+            "List declared tools or delete both declaration and bin scripts",
+            "列出所有工具，或同时删除 functions.json 声明与 functions/bin/ 脚本"
+        )
+    );
+    println!(
+        "  aichat-lg --config set use_tools all                  # {}",
+        tr(
+            "Enable tools by default (or define group aliases via `mapping_tools`)",
+            "持久化默认启用工具（也可用 `mapping_tools` 定义工具组别名）"
+        )
+    );
+    println!(
+        "  aichat-lg --doctor                                    # {}",
+        tr(
+            "Check that every tool has a matching executable in functions/bin/ and current model has `supports_function_calling: true` (toggle via `--update-model`)",
+            "体检工具声明与 functions/bin/ 可执行文件是否匹配，以及当前模型是否开启 `supports_function_calling`（可用 `--update-model` 开启）"
+        )
+    );
+    println!(
+        "  • {}",
+        tr(
+            "Guardrails: `max_tool_rounds` (default 8), `tool_timeout` (default 60s), `tool_error_feedback` (default true).",
+            "安全护栏：`max_tool_rounds`（单轮最多 8 次调用）、`tool_timeout`（单工具 60 秒超时）、`tool_error_feedback`（报错回灌模型自纠）。"
+        )
+    );
+}
+
 fn print_guide_workflows() {
     println!(
         "{}\n",
         tr(
-            "=== Roles, Sessions, RAG, Macros, Agents & Server ===",
-            "=== 角色、会话、RAG、宏、智能体与本地服务 ==="
+            "=== Choosing the Right Capability (Role / Session / RAG / Agent / Macro) ===",
+            "=== 能力选型速查（Role / Session / RAG / Agent / Macro 怎么选？） ==="
         )
     );
     println!(
-        "  {}",
+        "  • {:<10} {}",
+        "Role",
         tr(
-            "Roles (reusable prompts + optional model/temperature/tools):",
-            "角色（可复用提示词 + 可选专属模型/温度/工具）："
+            "Reusable system prompt (+ optional model/temp/tools). Best for persona/style.",
+            "复用系统提示词（+ 可选模型/温度/工具），适合固定人设或输出格式。"
         )
     );
+    println!(
+        "  • {:<10} {}",
+        "Session",
+        tr(
+            "Multi-turn conversation memory with auto-compression & `.undo`/`.rewind`.",
+            "多轮上下文记忆，支持自动摘要压缩与 `.undo`/`.rewind` 回退。"
+        )
+    );
+    println!(
+        "  • {:<10} {}",
+        "RAG",
+        tr(
+            "Chat with local docs/dirs/websites via Vector + BM25 (+ optional Reranker). See `--guide rag`.",
+            "挂载本地文档/目录/网页知识库问答（向量 + BM25 + 可选重排）。详见 `--guide rag`。"
+        )
+    );
+    println!(
+        "  • {:<10} {}",
+        "Agent",
+        tr(
+            "Packaged assistant = instructions + variables + starters + tools + private RAG. See `--guide agent`.",
+            "打包式专职助手 = 指令 + 变量 + 开场白 + 专用工具 + 专属知识库。详见 `--guide agent`。"
+        )
+    );
+    println!(
+        "  • {:<10} {}",
+        "Macro",
+        tr(
+            "Repeatable multi-step REPL script with `{{var}}` arguments & `--dry-run`. See `--guide macro`.",
+            "可复用多步骤 REPL 命令流，支持 `{{变量}}` 填参与 `--dry-run` 预览。详见 `--guide macro`。"
+        )
+    );
+    println!(
+        "  • {:<10} {}",
+        "Tools",
+        tr(
+            "Declared in `functions/functions.json` with matching executable scripts in `functions/bin/`. See `--guide tools`.",
+            "在 `functions/functions.json` 声明参数、在 `functions/bin/` 放同名可执行脚本。详见 `--guide tools`。"
+        )
+    );
+
+    println!("\n  {}", tr("Quick Commands:", "常用命令速查："));
     println!(
         "    aichat-lg --add-role [ROLE] [TEXT]     # {}",
         tr(
-            "Interactive wizard (0 args) or quick CLI create (2 args)",
-            "无参进入交互向导，或双参命令行快速创建"
+            "Create role (wizard or quick CLI)",
+            "创建角色（向导或命令行双参快建）"
         )
-    );
-    println!(
-        "    aichat-lg --update-role [ROLE]         # {}",
-        tr(
-            "Rename, edit prompt or edit role metadata",
-            "改名、改提示词或修改模型/温度等元数据"
-        )
-    );
-    println!(
-        "    aichat-lg -r [ROLE] \"...\"              # {}",
-        tr("Run with a role", "使用指定角色提问")
-    );
-
-    println!(
-        "\n  {}",
-        tr("Sessions (multi-turn context):", "会话（多轮上下文管理）：")
     );
     println!(
         "    aichat-lg -s [NAME]                    # {}",
         tr(
-            "Join/create session (fuzzy search name & content if omitted)",
-            "进入或新建会话（省略则按名称/内容模糊搜索）"
+            "Join/create session (fuzzy search name & content)",
+            "进入或新建会话（按名称/内容模糊搜索）"
         )
     );
     println!(
-        "    aichat-lg --update-session [NAME]      # {}",
+        "    aichat-lg --rag / --add-rag            # {}",
         tr(
-            "Rename session or switch its bound model via picker",
-            "重命名会话或模糊切换其绑定模型"
-        )
-    );
-
-    println!(
-        "\n  {}",
-        tr(
-            "RAG (chat with local docs & web pages):",
-            "RAG 知识库（基于本地文档/网页问答）："
+            "Pick, create, or start temp RAG (`--guide rag`)",
+            "选择/新建/开启临时 RAG（详见 `--guide rag`）"
         )
     );
     println!(
-        "    aichat-lg --config help rag            # {}",
+        "    aichat-lg -a / --add-agent             # {}",
         tr(
-            "See recommended embedding/reranker/chunk settings",
-            "查看 Embedding/Reranker/分块推荐配置"
+            "Pick or create an Agent (`--guide agent`)",
+            "选择或向导式创建智能体（详见 `--guide agent`）"
         )
     );
     println!(
-        "    aichat-lg --rag [NAME]                 # {}",
+        "    aichat-lg --macro / --add-macro        # {}",
         tr(
-            "Start or query a RAG knowledge base",
-            "进入或查询 RAG 知识库"
+            "Pick, create, or run a Macro (`--guide macro`)",
+            "选择、创建或运行宏（详见 `--guide macro`）"
         )
     );
     println!(
-        "    aichat-lg --rag <NAME> --rebuild-rag   # {}",
-        tr("Re-index changed documents", "文档变动后重建索引")
-    );
-
-    println!("\n  {}", tr("Macros & Agents:", "宏与智能体："));
-    println!(
-        "    aichat-lg --add-macro / --update-macro # {}",
+        "    aichat-lg --add-tool / --use-tools     # {}",
         tr(
-            "Create or edit reusable multi-step REPL macros",
-            "向导式创建或编辑多步骤 REPL 宏"
-        )
-    );
-    println!(
-        "    aichat-lg -a [AGENT]                   # {}",
-        tr("Launch an AI Agent", "启动 AI 智能体")
-    );
-    println!(
-        "    aichat-lg --update-agent-config [NAME] # {}",
-        tr(
-            "Configure agent model, tools, prelude & variables",
-            "交互编辑智能体模型、工具、默认会话与变量"
+            "Generate tool declaration & script skeleton, or enable tools (`--guide tools`)",
+            "生成工具声明与脚本骨架，或启用工具调用（详见 `--guide tools`）"
         )
     );
 
@@ -1966,6 +2497,10 @@ mod tests {
             Some("providers"),
             Some("config"),
             Some("repl"),
+            Some("rag"),
+            Some("agent"),
+            Some("macro"),
+            Some("tools"),
             Some("workflows"),
             Some("all"),
         ] {

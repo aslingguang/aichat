@@ -1,7 +1,8 @@
-use super::agent::AgentConfig;
+use super::agent::{AgentConfig, AgentDefinition, AgentVariable};
 use super::yaml_edit::{self, FieldEdit};
 use super::*;
 use crate::client::ModelData;
+use crate::i18n::{localized_confirm, localized_select, msg_required};
 
 pub(super) fn confirm_delete_interactive(label: &str, items: &[String]) -> Result<bool> {
     let preview = if items.len() <= 5 {
@@ -14,7 +15,7 @@ pub(super) fn confirm_delete_interactive(label: &str, items: &[String]) -> Resul
         tr("Confirm deleting", "确认删除"),
         items.len()
     );
-    let confirmed = Confirm::new(&prompt).with_default(false).prompt()?;
+    let confirmed = localized_confirm(&prompt, false).prompt()?;
     if !confirmed {
         println!("{}", tr("Deletion canceled.", "已取消删除。"));
     }
@@ -461,10 +462,7 @@ impl Config {
                 .map(|t| format!("{t}s"))
                 .unwrap_or_else(|| "default".into())
         );
-        if Confirm::new(&extra_prompt)
-            .with_default(has_extra)
-            .prompt()?
-        {
+        if localized_confirm(&extra_prompt, has_extra).prompt()? {
             let proxy_edit = prompt_field_edit(
                 tr(
                     "Proxy URL (e.g. socks5://127.0.0.1:1080)",
@@ -538,11 +536,13 @@ impl Config {
             "azure-openai" | "vertexai" | "bedrock"
         );
         if supports_discovery {
-            let update_models_ans = Confirm::new(tr(
-                "Fetch and update models for this provider now?",
-                "是否立即拉取并更新该供应商的模型列表？",
-            ))
-            .with_default(false)
+            let update_models_ans = localized_confirm(
+                tr(
+                    "Fetch and update models for this provider now?",
+                    "是否立即拉取并更新该供应商的模型列表？",
+                ),
+                false,
+            )
             .prompt()?;
             if update_models_ans {
                 let reloaded = Self::init(WorkingMode::Cmd, true).await?;
@@ -728,25 +728,31 @@ impl Config {
             .prompt()?;
             model.max_output_tokens = parse_opt_isize_edit(out_in.trim(), model.max_output_tokens)?;
 
-            model.require_max_tokens = Confirm::new(tr(
-                "require_max_tokens (always send max_tokens in request)?",
-                "require_max_tokens（请求时是否强制携带 max_tokens）？",
-            ))
-            .with_default(model.require_max_tokens)
+            model.require_max_tokens = localized_confirm(
+                tr(
+                    "require_max_tokens (always send max_tokens in request)?",
+                    "require_max_tokens（请求时是否强制携带 max_tokens）？",
+                ),
+                model.require_max_tokens,
+            )
             .prompt()?;
 
-            model.supports_vision = Confirm::new(tr(
-                "supports_vision (image input)?",
-                "supports_vision（是否支持视觉/图片输入）？",
-            ))
-            .with_default(model.supports_vision)
+            model.supports_vision = localized_confirm(
+                tr(
+                    "supports_vision (image input)?",
+                    "supports_vision（是否支持视觉/图片输入）？",
+                ),
+                model.supports_vision,
+            )
             .prompt()?;
 
-            model.supports_function_calling = Confirm::new(tr(
-                "supports_function_calling (tools)?",
-                "supports_function_calling（是否支持工具调用）？",
-            ))
-            .with_default(model.supports_function_calling)
+            model.supports_function_calling = localized_confirm(
+                tr(
+                    "supports_function_calling (tools)?",
+                    "supports_function_calling（是否支持工具调用）？",
+                ),
+                model.supports_function_calling,
+            )
             .prompt()?;
         } else if model.model_type == "embedding" {
             let chunk_cur = model
@@ -788,26 +794,34 @@ impl Config {
                 parse_opt_usize_edit(tpc_in.trim(), model.max_tokens_per_chunk)?;
         }
 
-        if Confirm::new(tr(
-            "Edit pricing metadata (input_price / output_price)?",
-            "是否编辑价格元数据（input_price / output_price）？",
-        ))
-        .with_default(false)
+        if localized_confirm(
+            tr(
+                "Edit pricing metadata (input_price / output_price)?",
+                "是否编辑价格元数据（input_price / output_price）？",
+            ),
+            false,
+        )
         .prompt()?
         {
             let ip_cur = model.input_price.map(|v| v.to_string()).unwrap_or_default();
-            let ip_in = Text::new("input_price (USD per 1M tokens; '-' to clear):")
-                .with_default(&ip_cur)
-                .prompt()?;
+            let ip_in = Text::new(tr(
+                "input_price (USD per 1M tokens; '-' to clear):",
+                "input_price（每百万输入 Token 美元价格，'-' 清空）：",
+            ))
+            .with_default(&ip_cur)
+            .prompt()?;
             model.input_price = parse_opt_f64_edit(ip_in.trim(), model.input_price)?;
 
             let op_cur = model
                 .output_price
                 .map(|v| v.to_string())
                 .unwrap_or_default();
-            let op_in = Text::new("output_price (USD per 1M tokens; '-' to clear):")
-                .with_default(&op_cur)
-                .prompt()?;
+            let op_in = Text::new(tr(
+                "output_price (USD per 1M tokens; '-' to clear):",
+                "output_price（每百万输出 Token 美元价格，'-' 清空）：",
+            ))
+            .with_default(&op_cur)
+            .prompt()?;
             model.output_price = parse_opt_f64_edit(op_in.trim(), model.output_price)?;
         }
 
@@ -899,19 +913,20 @@ impl Config {
                 .prompt()?
         } else {
             let editor = self.editor()?;
-            let tmp = temp_file(&format!("-role-{name}-"), ".md");
-            std::fs::write(&tmp, "")?;
-            edit_file(&editor, &tmp)?;
-            let content = read_to_string(&tmp)?;
-            let _ = remove_file(&tmp);
+            let tmp_guard = TempFileGuard::new(temp_file(&format!("-role-{name}-"), ".md"));
+            std::fs::write(tmp_guard.path(), "")?;
+            edit_file(&editor, tmp_guard.path())?;
+            let content = read_to_string(tmp_guard.path())?;
             content
         };
 
-        let (model_id, temperature, top_p, use_tools) = if Confirm::new(tr(
-            "Configure optional role metadata (model / temperature / top_p / use_tools)?",
-            "是否配置可选的角色元数据（模型 / temperature / top_p / use_tools）？",
-        ))
-        .with_default(false)
+        let (model_id, temperature, top_p, use_tools) = if localized_confirm(
+            tr(
+                "Configure optional role metadata (model / temperature / top_p / use_tools)?",
+                "是否配置可选的角色元数据（模型 / temperature / top_p / use_tools）？",
+            ),
+            false,
+        )
         .prompt()?
         {
             prompt_role_metadata(self, None, None, None, None)?
@@ -1361,11 +1376,13 @@ impl Config {
             Some(ins.to_string())
         };
 
-        if Confirm::new(tr(
-            "Edit agent default variables?",
-            "是否编辑智能体默认变量 (variables)？",
-        ))
-        .with_default(false)
+        if localized_confirm(
+            tr(
+                "Edit agent default variables?",
+                "是否编辑智能体默认变量 (variables)？",
+            ),
+            false,
+        )
         .prompt()?
         {
             loop {
@@ -1423,7 +1440,328 @@ impl Config {
         Ok(())
     }
 
+    pub fn add_agent(&self, name_arg: Option<&str>) -> Result<String> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Creating an agent interactively requires a terminal (TTY).",
+                    "交互式创建智能体需要终端 (TTY)。"
+                )
+            );
+        }
+
+        let name = match name_arg {
+            Some(n) => {
+                let t = n.trim();
+                if t.is_empty() || t.contains('/') || t.contains('\\') || t == "." || t == ".." {
+                    bail!("{}", tr("Invalid agent name.", "无效的智能体名称。"));
+                }
+                t.to_string()
+            }
+            None => Text::new(tr(
+                "New agent name (e.g. coder, translator, docs-helper):",
+                "输入新智能体名称（如 coder、translator、docs-helper）：",
+            ))
+            .with_validator(|s: &str| {
+                let t = s.trim();
+                if t.is_empty() || t.contains('/') || t.contains('\\') || t == "." || t == ".." {
+                    Ok(Validation::Invalid(
+                        tr("Invalid agent name", "无效的智能体名称").into(),
+                    ))
+                } else if Self::agent_functions_dir(t).join("index.yaml").exists() {
+                    Ok(Validation::Invalid(
+                        tr("Agent already exists", "该智能体已存在").into(),
+                    ))
+                } else {
+                    Ok(Validation::Valid)
+                }
+            })
+            .prompt()?
+            .trim()
+            .to_string(),
+        };
+
+        let agent_dir = Self::agent_functions_dir(&name);
+        let index_path = agent_dir.join("index.yaml");
+        if index_path.exists() {
+            bail!(
+                "{} '{name}' ({})",
+                tr("Agent already exists:", "智能体已存在："),
+                index_path.display()
+            );
+        }
+
+        let description = Text::new(tr(
+            "Short description (what does this agent do?):",
+            "一句话描述（该智能体擅长做什么？）：",
+        ))
+        .with_default(&format!("{name} assistant"))
+        .prompt()?
+        .trim()
+        .to_string();
+
+        let opt_inline = tr(
+            "Type instructions inline",
+            "直接输入系统指令 (instructions)",
+        );
+        let opt_editor = tr(
+            "Write instructions in external editor",
+            "用外部编辑器编写详细指令",
+        );
+        let mode = localized_select(
+            tr(
+                "How to write agent instructions?",
+                "如何编写智能体系统指令？",
+            ),
+            vec![opt_inline, opt_editor],
+        )
+        .prompt()?;
+
+        let instructions = if mode == opt_editor {
+            let editor = self.editor()?;
+            let tmp_guard = TempFileGuard::new(temp_file(&format!("-agent-{name}-"), ".md"));
+            std::fs::write(
+                tmp_guard.path(),
+                tr(
+                    "You are a helpful specialist agent.\n",
+                    "你是一位专业、严谨的智能体助手。\n",
+                ),
+            )?;
+            edit_file(&editor, tmp_guard.path())?;
+            read_to_string(tmp_guard.path())?.trim().to_string()
+        } else {
+            Text::new(tr("Agent instructions:", "输入智能体系统指令："))
+                .with_validator(|s: &str| {
+                    if s.trim().is_empty() {
+                        Ok(Validation::Invalid(msg_required().into()))
+                    } else {
+                        Ok(Validation::Valid)
+                    }
+                })
+                .prompt()?
+                .trim()
+                .to_string()
+        };
+
+        let mut variables = Vec::new();
+        while localized_confirm(
+            tr(
+                "Add a custom variable (usable as {{var}} in instructions)?",
+                "是否添加自定义变量（可在指令中用 {{变量名}} 引用）？",
+            ),
+            false,
+        )
+        .prompt()?
+        {
+            let vname = Text::new(tr("Variable name:", "变量名："))
+                .prompt()?
+                .trim()
+                .to_string();
+            if vname.is_empty() {
+                continue;
+            }
+            let vdesc = Text::new(tr("Variable description:", "变量说明："))
+                .with_default(&vname)
+                .prompt()?
+                .trim()
+                .to_string();
+            let vdef = Text::new(tr(
+                "Default value (leave empty for required):",
+                "默认值（留空表示启动时必填）：",
+            ))
+            .prompt()?;
+            let default = if vdef.trim().is_empty() {
+                None
+            } else {
+                Some(vdef.trim().to_string())
+            };
+            variables.push(AgentVariable {
+                name: vname,
+                description: vdesc,
+                default,
+                value: String::new(),
+            });
+        }
+
+        let mut conversation_starters = Vec::new();
+        if localized_confirm(
+            tr(
+                "Add conversation starters (quick prompts via `.starter`)?",
+                "是否添加预设开场白（进入后可通过 `.starter` 一键提问）？",
+            ),
+            false,
+        )
+        .prompt()?
+        {
+            loop {
+                let s = Text::new(&format!(
+                    "{} #{} ({}):",
+                    tr("Starter prompt", "开场白"),
+                    conversation_starters.len() + 1,
+                    tr("Enter empty to finish", "直接回车结束")
+                ))
+                .prompt()?;
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                conversation_starters.push(trimmed.to_string());
+            }
+        }
+
+        let mut documents = Vec::new();
+        if localized_confirm(
+            tr(
+                "Attach URLs or agent-local docs for built-in RAG?",
+                "是否为智能体绑定专属文档/网址（用于自动初始化 RAG）？",
+            ),
+            false,
+        )
+        .prompt()?
+        {
+            let raw = Text::new(tr(
+                "Document URLs or relative paths under agent dir (separated by ';'):",
+                "输入网址或智能体目录下的相对路径（多个用 `;` 分隔）：",
+            ))
+            .prompt()?;
+            for item in raw.split(';').map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                documents.push(item.to_string());
+            }
+        }
+
+        let def = AgentDefinition {
+            name: name.clone(),
+            description,
+            version: "0.1.0".into(),
+            instructions,
+            dynamic_instructions: false,
+            variables,
+            conversation_starters,
+            documents,
+        };
+        let yaml = serde_yaml::to_string(&def)?;
+        write_file_atomic(&index_path, yaml.as_bytes(), false).with_context(|| {
+            format!(
+                "Failed to write agent definition to '{}'",
+                index_path.display()
+            )
+        })?;
+
+        println!(
+            "✓ {} '{name}' -> '{}'.",
+            tr("Created agent", "已创建智能体"),
+            index_path.display()
+        );
+        println!(
+            "  {}: aichat-lg -a {name}   ({})",
+            tr("Start anytime with", "随时启动"),
+            tr("or in REPL: .agent", "或在 REPL 中输入：.agent")
+        );
+        Ok(name)
+    }
+
+    pub async fn add_rag(
+        config: &GlobalConfig,
+        name_arg: Option<&str>,
+        doc_paths: &[String],
+        abort_signal: AbortSignal,
+    ) -> Result<String> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!(
+                "{}",
+                tr(
+                    "Creating a RAG interactively requires a terminal (TTY). For scripts use `--rag <NAME> --init-rag -f <PATH>`.",
+                    "交互式创建 RAG 需要终端 (TTY)。非交互脚本请使用 `--rag <名称> --init-rag -f <路径>`。"
+                )
+            );
+        }
+        if config.read().agent.is_some() {
+            bail!(
+                "{}",
+                tr(
+                    "Cannot create a standalone RAG while inside an agent. Run `.exit agent` first.",
+                    "当前处于智能体模式，无法创建独立 RAG，请先执行 `.exit agent`。"
+                )
+            );
+        }
+
+        let name = match name_arg {
+            Some(n) => {
+                let t = n.trim();
+                if t.is_empty() || t == TEMP_RAG_NAME {
+                    bail!(
+                        "{}",
+                        tr(
+                            "Invalid RAG name (cannot be empty or reserved 'temp').",
+                            "无效的 RAG 名称（不能为空或使用保留名 'temp'）。"
+                        )
+                    );
+                }
+                let _ = config.read().rag_file_safe(t)?;
+                t.to_string()
+            }
+            None => Text::new(tr(
+                "New RAG knowledge base name (e.g. docs, rust-notes):",
+                "输入新 RAG 知识库名称（如 docs、notes）：",
+            ))
+            .with_validator(|s: &str| {
+                let t = s.trim();
+                if t.is_empty() {
+                    Ok(Validation::Invalid(
+                        tr("RAG name cannot be empty", "RAG 名称不能为空").into(),
+                    ))
+                } else if t == TEMP_RAG_NAME {
+                    Ok(Validation::Invalid(
+                        tr(
+                            "'temp' is reserved for temporary RAG",
+                            "'temp' 为临时知识库保留名",
+                        )
+                        .into(),
+                    ))
+                } else if safe_join_named_file(&Self::rags_dir(), t, ".yaml", false).is_err() {
+                    Ok(Validation::Invalid(
+                        tr("Invalid RAG name", "名称包含非法字符").into(),
+                    ))
+                } else if Self::rags_dir().join(format!("{t}.yaml")).exists() {
+                    Ok(Validation::Invalid(
+                        tr("RAG already exists", "该 RAG 知识库已存在").into(),
+                    ))
+                } else {
+                    Ok(Validation::Valid)
+                }
+            })
+            .prompt()?
+            .trim()
+            .to_string(),
+        };
+
+        let rag_path = config.read().rag_file_safe(&name)?;
+        if rag_path.exists() {
+            bail!(
+                "{} '{name}' ({})",
+                tr("RAG already exists:", "RAG 知识库已存在："),
+                rag_path.display()
+            );
+        }
+
+        let rag = Rag::init(config, &name, &rag_path, doc_paths, abort_signal).await?;
+        let summary = rag.summary_line();
+        config.write().rag = Some(Arc::new(rag));
+        println!("✓ {summary}");
+        println!(
+            "  {}: aichat-lg --rag {name}",
+            tr("Reuse anytime with", "下次进入")
+        );
+        Ok(name)
+    }
+
     pub fn add_macro(&self, name_arg: Option<&str>) -> Result<()> {
+        let _ = self.add_macro_returning_name(name_arg)?;
+        Ok(())
+    }
+
+    pub fn add_macro_returning_name(&self, name_arg: Option<&str>) -> Result<String> {
         if !*IS_STDOUT_TERMINAL {
             bail!(
                 "{}",
@@ -1488,8 +1826,7 @@ impl Config {
             edit_file(&editor, &path)?;
         } else {
             let mut variables = Vec::new();
-            while Confirm::new(tr("Add a macro variable?", "是否添加一个宏变量？"))
-                .with_default(false)
+            while localized_confirm(tr("Add a macro variable?", "是否添加一个宏变量？"), false)
                 .prompt()?
             {
                 let vname = Text::new(tr("Variable name:", "变量名："))
@@ -1499,11 +1836,13 @@ impl Config {
                 if vname.is_empty() {
                     continue;
                 }
-                let rest = Confirm::new(tr(
-                    "Capture remaining arguments (rest: true)?",
-                    "是否吸收剩余全部参数 (rest: true)？",
-                ))
-                .with_default(false)
+                let rest = localized_confirm(
+                    tr(
+                        "Capture remaining arguments (rest: true)?",
+                        "是否吸收剩余全部参数 (rest: true)？",
+                    ),
+                    false,
+                )
                 .prompt()?;
                 let def = Text::new(tr(
                     "Default value (leave empty for required):",
@@ -1558,7 +1897,12 @@ impl Config {
             tr("Created macro", "已创建宏"),
             path.display()
         );
-        Ok(())
+        println!(
+            "  {}: aichat-lg --macro {name}   ({})",
+            tr("Run anytime with", "随时运行"),
+            tr("or in REPL: .macro", "或在 REPL 中输入：.macro")
+        );
+        Ok(name)
     }
 
     pub fn update_macro(&self, name_arg: Option<&str>) -> Result<()> {

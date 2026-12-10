@@ -1,11 +1,12 @@
 use super::{catch_error, ToolCall};
-use crate::utils::AbortSignal;
+use crate::utils::{get_env_name, AbortSignal};
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{Stream, StreamExt};
 use reqwest::RequestBuilder;
 use reqwest_eventsource::{Error as EventSourceError, Event, RequestBuilderExt};
 use serde_json::Value;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub struct SseHandler {
@@ -13,6 +14,8 @@ pub struct SseHandler {
     abort_signal: AbortSignal,
     buffer: String,
     tool_calls: Vec<ToolCall>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
 }
 
 impl SseHandler {
@@ -22,6 +25,8 @@ impl SseHandler {
             abort_signal,
             buffer: String::new(),
             tool_calls: Vec::new(),
+            input_tokens: None,
+            output_tokens: None,
         }
     }
 
@@ -61,6 +66,19 @@ impl SseHandler {
         Ok(())
     }
 
+    pub fn set_usage(&mut self, input_tokens: Option<u64>, output_tokens: Option<u64>) {
+        if input_tokens.is_some() {
+            self.input_tokens = input_tokens;
+        }
+        if output_tokens.is_some() {
+            self.output_tokens = output_tokens;
+        }
+    }
+
+    pub fn has_output(&self) -> bool {
+        !self.buffer.is_empty() || !self.tool_calls.is_empty()
+    }
+
     pub fn abort(&self) -> AbortSignal {
         self.abort_signal.clone()
     }
@@ -69,11 +87,27 @@ impl SseHandler {
         &self.tool_calls
     }
 
-    pub fn take(self) -> (String, Vec<ToolCall>) {
+    pub fn take_with_usage(self) -> (String, Vec<ToolCall>, Option<u64>, Option<u64>) {
         let Self {
-            buffer, tool_calls, ..
+            buffer,
+            tool_calls,
+            input_tokens,
+            output_tokens,
+            ..
         } = self;
-        (buffer, tool_calls)
+        (buffer, tool_calls, input_tokens, output_tokens)
+    }
+}
+
+pub fn stream_idle_timeout() -> Option<Duration> {
+    let secs = std::env::var(get_env_name("stream_idle_timeout"))
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(120);
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
     }
 }
 
@@ -95,10 +129,26 @@ where
     F: FnMut(SseMmessage) -> Result<bool>,
 {
     let mut es = builder.eventsource()?;
-    while let Some(event) = es.next().await {
+    let idle = stream_idle_timeout();
+    let mut received_message = false;
+    loop {
+        let next_event = match idle {
+            Some(dur) => match tokio::time::timeout(dur, es.next()).await {
+                Ok(ev) => ev,
+                Err(_) => {
+                    es.close();
+                    bail!("Stream timed out after {}s without data", dur.as_secs());
+                }
+            },
+            None => es.next().await,
+        };
+        let Some(event) = next_event else {
+            break;
+        };
         match event {
             Ok(Event::Open) => {}
             Ok(Event::Message(message)) => {
+                received_message = true;
                 let message = SseMmessage {
                     event: message.event,
                     data: message.data,
@@ -109,12 +159,30 @@ where
             }
             Err(err) => {
                 match err {
-                    EventSourceError::StreamEnded => {}
+                    EventSourceError::StreamEnded => {
+                        es.close();
+                        if !received_message {
+                            bail!(
+                                "Upstream ended the stream without sending any data (check backend server logs, VRAM, or context length)"
+                            );
+                        }
+                    }
                     EventSourceError::InvalidStatusCode(status, res) => {
+                        let retry_after = res
+                            .headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|v| v.to_string());
                         let text = res.text().await?;
                         let data: Value = match text.parse() {
                             Ok(data) => data,
                             Err(_) => {
+                                if let Some(ra) = retry_after {
+                                    bail!(
+                                        "Invalid response data: {text} (status: {}, retry-after: {ra})",
+                                        status.as_u16()
+                                    );
+                                }
                                 bail!(
                                     "Invalid response data: {text} (status: {})",
                                     status.as_u16()
@@ -149,7 +217,18 @@ where
 {
     let mut parser = JsonStreamParser::default();
     let mut unparsed_bytes = vec![];
-    while let Some(chunk_bytes) = stream.next().await {
+    let idle = stream_idle_timeout();
+    loop {
+        let next_chunk = match idle {
+            Some(dur) => match tokio::time::timeout(dur, stream.next()).await {
+                Ok(v) => v,
+                Err(_) => bail!("Stream timed out after {}s without data", dur.as_secs()),
+            },
+            None => stream.next().await,
+        };
+        let Some(chunk_bytes) = next_chunk else {
+            break;
+        };
         let chunk_bytes =
             chunk_bytes.map_err(|err| anyhow!("Failed to read json stream, {err}"))?;
         unparsed_bytes.extend(chunk_bytes);

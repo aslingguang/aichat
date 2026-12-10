@@ -2,6 +2,7 @@ use self::splitter::*;
 
 use crate::client::*;
 use crate::config::*;
+use crate::i18n::{localized_confirm, localized_select, msg_must_be_int, msg_required, tr};
 use crate::utils::*;
 
 mod serde_vectors;
@@ -9,22 +10,90 @@ mod splitter;
 
 use anyhow::{anyhow, bail, Context, Result};
 use bm25::{Language, SearchEngine, SearchEngineBuilder};
+use futures_util::stream::{self, StreamExt};
 use hnsw_rs::prelude::*;
 use indexmap::{IndexMap, IndexSet};
-use inquire::{required, validator::Validation, Confirm, Select, Text};
+use inquire::{required, validator::Validation, Text};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::HashMap, env, fmt::Debug, fs, hash::Hash, path::Path, time::Duration};
+use std::{
+    collections::HashMap, env, fmt::Debug, fs, hash::Hash, path::Path, sync::Arc, time::Duration,
+};
 use tokio::time::sleep;
+
+/// Abstraction for RAG retrieval strategies (vector, BM25, hybrid, external).
+#[allow(dead_code)]
+#[async_trait::async_trait]
+pub trait Retriever: Send + Sync {
+    async fn retrieve(
+        &self,
+        query: &str,
+        top_k: usize,
+        min_score: f32,
+    ) -> Result<Vec<(DocumentId, f32)>>;
+}
+
+/// Abstraction for RAG index persistence (YAML or compact bincode).
+pub trait RagStore: Send + Sync {
+    fn load(&self, path: &Path) -> Result<RagData>;
+    fn save(&self, path: &Path, data: &RagData) -> Result<()>;
+}
+
+struct FileRagStore;
+
+impl RagStore for FileRagStore {
+    fn load(&self, path: &Path) -> Result<RagData> {
+        if path.extension().and_then(|v| v.to_str()) == Some("bin") {
+            let bytes = fs::read(path)
+                .with_context(|| format!("Failed to read rag binary at '{}'", path.display()))?;
+            let (data, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                .with_context(|| format!("Failed to decode rag binary at '{}'", path.display()))?;
+            return Ok(data);
+        }
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("Failed to load rag at '{}'", path.display()))?;
+        let data: RagData = serde_yaml::from_str(&content)
+            .with_context(|| format!("Failed to parse rag at '{}'", path.display()))?;
+        Ok(data)
+    }
+
+    fn save(&self, path: &Path, data: &RagData) -> Result<()> {
+        if path.extension().and_then(|v| v.to_str()) == Some("bin") {
+            let bytes = bincode::serde::encode_to_vec(data, bincode::config::standard())
+                .with_context(|| format!("Failed to encode rag binary at '{}'", path.display()))?;
+            return write_file_atomic(path, &bytes, false);
+        }
+        let content = serde_yaml::to_string(data)
+            .with_context(|| format!("Failed to serialize rag at '{}'", path.display()))?;
+        write_file_atomic(path, content.as_bytes(), false)
+    }
+}
+
+struct RagIndex {
+    hnsw: Hnsw<'static, f32, DistCosine>,
+    hnsw_ids: Vec<DocumentId>,
+    bm25: SearchEngine<DocumentId>,
+}
+
+impl RagIndex {
+    fn build(data: &RagData) -> Self {
+        let (hnsw, hnsw_ids) = data.build_hnsw();
+        let bm25 = data.build_bm25();
+        Self {
+            hnsw,
+            hnsw_ids,
+            bm25,
+        }
+    }
+}
 
 pub struct Rag {
     config: GlobalConfig,
     name: String,
     path: String,
     embedding_model: Model,
-    hnsw: Hnsw<'static, f32, DistCosine>,
-    bm25: SearchEngine<DocumentId>,
+    index: Arc<RagIndex>,
     data: RagData,
     last_sources: RwLock<Option<String>>,
 }
@@ -47,10 +116,9 @@ impl Clone for Rag {
             name: self.name.clone(),
             path: self.path.clone(),
             embedding_model: self.embedding_model.clone(),
-            hnsw: self.data.build_hnsw(),
-            bm25: self.data.build_bm25(),
+            index: Arc::clone(&self.index),
             data: self.data.clone(),
-            last_sources: RwLock::new(None),
+            last_sources: RwLock::new(self.last_sources.read().clone()),
         }
     }
 }
@@ -63,15 +131,41 @@ impl Rag {
         doc_paths: &[String],
         abort_signal: AbortSignal,
     ) -> Result<Self> {
-        if !*IS_STDOUT_TERMINAL {
-            bail!("Failed to init rag in non-interactive mode");
+        Self::init_with_options(
+            config,
+            name,
+            save_path,
+            doc_paths,
+            *IS_STDOUT_TERMINAL,
+            abort_signal,
+        )
+        .await
+    }
+
+    pub async fn init_with_options(
+        config: &GlobalConfig,
+        name: &str,
+        save_path: &Path,
+        doc_paths: &[String],
+        interactive: bool,
+        abort_signal: AbortSignal,
+    ) -> Result<Self> {
+        if !interactive && doc_paths.is_empty() {
+            bail!(
+                "{}",
+                tr(
+                    "Failed to init RAG in non-interactive mode without documents. Pass `--file <PATH>`.",
+                    "非交互模式下初始化 RAG 需要指定文档路径，请传入 `--file <路径>`。"
+                )
+            );
         }
-        println!("⚙ Initializing RAG...");
-        let (embedding_model, chunk_size, chunk_overlap) = Self::create_config(config)?;
-        let (reranker_model, top_k) = {
-            let config = config.read();
-            (config.rag_reranker_model.clone(), config.rag_top_k)
-        };
+        println!(
+            "{}",
+            tr("⚙ Initializing RAG...", "⚙ 正在初始化 RAG 知识库...")
+        );
+        let (embedding_model, reranker_model, chunk_size, chunk_overlap) =
+            Self::create_config_with_options(config, interactive)?;
+        let top_k = config.read().rag_top_k;
         let data = RagData::new(
             embedding_model.id(),
             chunk_size,
@@ -94,21 +188,25 @@ impl Rag {
         )
         .await?;
         if rag.save()? {
-            println!("✓ Saved RAG to '{}'.", save_path.display());
+            println!(
+                "✓ {} '{}'.",
+                tr("Saved RAG to", "已保存 RAG 知识库到"),
+                save_path.display()
+            );
         }
         Ok(rag)
     }
 
     pub fn load(config: &GlobalConfig, name: &str, path: &Path) -> Result<Self> {
-        let err = || format!("Failed to load rag '{name}' at '{}'", path.display());
-        let content = fs::read_to_string(path).with_context(err)?;
-        let data: RagData = serde_yaml::from_str(&content).with_context(err)?;
+        let store = FileRagStore;
+        let data = store
+            .load(path)
+            .with_context(|| format!("Failed to load rag '{name}' at '{}'", path.display()))?;
         Self::create(config, name, path, data)
     }
 
     pub fn create(config: &GlobalConfig, name: &str, path: &Path, data: RagData) -> Result<Self> {
-        let hnsw = data.build_hnsw();
-        let bm25 = data.build_bm25();
+        let index = Arc::new(RagIndex::build(&data));
         let embedding_model =
             Model::retrieve_model(&config.read(), &data.embedding_model, ModelType::Embedding)?;
         let rag = Rag {
@@ -117,8 +215,7 @@ impl Rag {
             path: path.display().to_string(),
             data,
             embedding_model,
-            hnsw,
-            bm25,
+            index,
             last_sources: RwLock::new(None),
         };
         Ok(rag)
@@ -144,55 +241,133 @@ impl Rag {
         )
         .await?;
         if self.save()? {
-            println!("✓ Saved rag to '{}'.", self.path);
+            println!(
+                "✓ {} '{}'.",
+                tr("Saved RAG to", "已保存 RAG 知识库到"),
+                self.path
+            );
         }
         Ok(())
     }
 
-    pub fn create_config(config: &GlobalConfig) -> Result<(Model, usize, usize)> {
-        let (embedding_model_id, chunk_size, chunk_overlap) = {
+    pub fn create_config_with_options(
+        config: &GlobalConfig,
+        interactive: bool,
+    ) -> Result<(Model, Option<String>, usize, usize)> {
+        let (embedding_model_id, reranker_model_id, chunk_size, chunk_overlap) = {
             let config = config.read();
             (
                 config.rag_embedding_model.clone(),
+                config.rag_reranker_model.clone(),
                 config.rag_chunk_size,
                 config.rag_chunk_overlap,
             )
         };
         let embedding_model_id = match embedding_model_id {
             Some(value) => {
-                println!("Select embedding model: {value}");
+                println!("{}: {value}", tr("Select embedding model", "使用嵌入模型"));
                 value
             }
             None => {
                 let models = list_models(&config.read(), ModelType::Embedding);
                 if models.is_empty() {
-                    bail!("No available embedding model");
+                    bail!(
+                        "{}",
+                        tr(
+                            "No available embedding model. Run `aichat-lg --update-models` or declare a model with `type: embedding` in config.yaml.",
+                            "没有可用的嵌入 (Embedding) 模型。请运行 `aichat-lg --update-models` 或在 config.yaml 中为模型声明 `type: embedding`。"
+                        )
+                    );
                 }
-                select_embedding_model(&models)?
+                if !interactive {
+                    models[0].id()
+                } else {
+                    select_embedding_model(&models)?
+                }
             }
         };
         let embedding_model =
-            Model::retrieve_model(&config.read(), &embedding_model_id, ModelType::Embedding)?;
+            Model::retrieve_model(&config.read(), &embedding_model_id, ModelType::Embedding)
+                .with_context(|| {
+                    tr(
+                        "Embedding model must be declared with `type: embedding` in config.yaml or models.yaml. Run `aichat-lg --update-models` to sync.",
+                        "嵌入模型必须在 config.yaml 或 models.yaml 中声明 `type: embedding`，可运行 `aichat-lg --update-models` 同步模型。"
+                    )
+                })?;
+
+        let reranker_model = match reranker_model_id {
+            Some(value) => {
+                println!("{}: {value}", tr("Use reranker model", "使用重排模型"));
+                Some(value)
+            }
+            None if interactive => {
+                let rerankers = list_models(&config.read(), ModelType::Reranker);
+                if rerankers.is_empty() {
+                    println!(
+                        "{}",
+                        dimmed_text(tr(
+                            "Tip: No reranker model declared; using Vector + BM25 RRF hybrid fusion (add a `type: reranker` model or set `rag_reranker_model` anytime).",
+                            "提示：当前未配置重排 (Reranker) 模型，将使用「向量 + BM25 RRF 混合检索」（后续可通过 `--update-model` 声明 reranker 或 `.set rag_reranker_model` 启用）。"
+                        ))
+                    );
+                    None
+                } else {
+                    select_reranker_model(&rerankers)?
+                }
+            }
+            None => None,
+        };
 
         let chunk_size = match chunk_size {
             Some(value) => {
-                println!("Set chunk size: {value}");
+                println!("{}: {value}", tr("Set chunk size", "分块大小"));
                 value
             }
-            None => set_chunk_size(&embedding_model)?,
+            None => {
+                if interactive {
+                    set_chunk_size(&embedding_model)?
+                } else {
+                    embedding_model.default_chunk_size()
+                }
+            }
         };
         let chunk_overlap = match chunk_overlap {
             Some(value) => {
-                println!("Set chunk overlay: {value}");
+                println!("{}: {value}", tr("Set chunk overlap", "分块重叠"));
                 value
             }
             None => {
                 let value = chunk_size / 20;
-                set_chunk_overlay(value)?
+                if interactive {
+                    set_chunk_overlap(value)?
+                } else {
+                    value
+                }
             }
         };
 
-        Ok((embedding_model, chunk_size, chunk_overlap))
+        Ok((embedding_model, reranker_model, chunk_size, chunk_overlap))
+    }
+
+    pub fn summary_line(&self) -> String {
+        let file_count = self.data.files.len();
+        let chunk_count: usize = self.data.files.values().map(|f| f.documents.len()).sum();
+        let rerank_info = match &self.data.reranker_model {
+            Some(m) => format!("{}={m}", tr("reranker", "重排模型")),
+            None => tr("hybrid=Vector+BM25(RRF)", "检索=向量+BM25(RRF融合)").to_string(),
+        };
+        format!(
+            "{} '{}' ({} {}, {} {}, {}={}, {rerank_info}, top_k={})",
+            tr("RAG active:", "已进入 RAG 知识库："),
+            self.name,
+            file_count,
+            tr("file(s)", "个文档"),
+            chunk_count,
+            tr("chunk(s)", "个分块"),
+            tr("embed", "嵌入"),
+            self.embedding_model.id(),
+            self.data.top_k,
+        )
     }
 
     pub fn get_config(&self) -> (Option<String>, usize) {
@@ -228,15 +403,23 @@ impl Rag {
         *self.last_sources.write() = sources;
     }
 
-    pub fn set_reranker_model(&mut self, reranker_model: Option<String>) -> Result<()> {
+    pub fn set_reranker_model(
+        &mut self,
+        reranker_model: Option<String>,
+        persist: bool,
+    ) -> Result<()> {
         self.data.reranker_model = reranker_model;
-        self.save()?;
+        if persist {
+            self.save()?;
+        }
         Ok(())
     }
 
-    pub fn set_top_k(&mut self, top_k: usize) -> Result<()> {
+    pub fn set_top_k(&mut self, top_k: usize, persist: bool) -> Result<()> {
         self.data.top_k = top_k;
-        self.save()?;
+        if persist {
+            self.save()?;
+        }
         Ok(())
     }
 
@@ -245,14 +428,10 @@ impl Rag {
             return Ok(false);
         }
         let path = Path::new(&self.path);
-        ensure_parent_exists(path)?;
-
-        let content = serde_yaml::to_string(&self.data)
-            .with_context(|| format!("Failed to serde rag '{}'", self.name))?;
-        fs::write(path, content).with_context(|| {
+        let store = FileRagStore;
+        store.save(path, &self.data).with_context(|| {
             format!("Failed to save rag '{}' to '{}'", self.name, path.display())
         })?;
-
         Ok(true)
     }
 
@@ -299,9 +478,10 @@ impl Rag {
         rerank_model: Option<&str>,
         abort_signal: AbortSignal,
     ) -> Result<(String, Vec<DocumentId>)> {
+        let min_score = self.config.read().rag_min_score;
         let ret = abortable_run_with_spinner(
-            self.hybird_search(text, top_k, rerank_model),
-            "Searching",
+            self.hybrid_search(text, top_k, min_score, rerank_model),
+            tr("Searching", "正在检索"),
             abort_signal,
         )
         .await;
@@ -416,13 +596,18 @@ impl Rag {
         if has_error {
             let mut aborted = true;
             if *IS_STDOUT_TERMINAL && total > 0 {
-                let ans = Confirm::new("Some documents failed to load. Continue?")
-                    .with_default(false)
-                    .prompt()?;
+                let ans = localized_confirm(
+                    tr(
+                        "Some documents failed to load. Continue?",
+                        "部分文档加载失败，是否继续构建索引？",
+                    ),
+                    false,
+                )
+                .prompt()?;
                 aborted = !ans;
             }
             if aborted {
-                bail!("Aborted");
+                bail!("{}", tr("Aborted", "已中止"));
             }
         }
 
@@ -496,25 +681,31 @@ impl Rag {
         self.data.document_paths = document_paths.into_iter().collect();
 
         if self.data.files.is_empty() {
-            bail!("No RAG files");
+            bail!(
+                "{}",
+                tr(
+                    "No RAG files were loaded. Check that the paths exist and are readable.",
+                    "未加载到任何有效文档，请检查所填路径是否存在且可读。"
+                )
+            );
         }
 
-        progress(&spinner, "Building store".into());
-        self.hnsw = self.data.build_hnsw();
-        self.bm25 = self.data.build_bm25();
+        progress(&spinner, tr("Building store", "正在构建索引").into());
+        self.index = Arc::new(RagIndex::build(&self.data));
 
         Ok(())
     }
 
-    async fn hybird_search(
+    async fn hybrid_search(
         &self,
         query: &str,
         top_k: usize,
+        min_score: f32,
         rerank_model: Option<&str>,
     ) -> Result<Vec<(DocumentId, String)>> {
         let (vector_search_results, keyword_search_results) = tokio::join!(
-            self.vector_search(query, top_k, 0.0),
-            self.keyword_search(query, top_k, 0.0),
+            self.vector_search(query, top_k, min_score),
+            self.keyword_search(query, top_k, min_score),
         );
 
         let vector_search_results = vector_search_results?;
@@ -529,13 +720,21 @@ impl Rag {
 
         let ids = match rerank_model {
             Some(model_id) => {
+                let rrf_fallback = || {
+                    reciprocal_rank_fusion(
+                        vec![vector_search_ids.clone(), keyword_search_ids.clone()],
+                        vec![1.125, 1.0],
+                        top_k,
+                    )
+                };
                 let model =
                     Model::retrieve_model(&self.config.read(), model_id, ModelType::Reranker)?;
                 let client = init_client(&self.config, Some(model))?;
-                let ids: IndexSet<DocumentId> = [vector_search_ids, keyword_search_ids]
-                    .concat()
-                    .into_iter()
-                    .collect();
+                let ids: IndexSet<DocumentId> =
+                    [vector_search_ids.clone(), keyword_search_ids.clone()]
+                        .concat()
+                        .into_iter()
+                        .collect();
                 let mut documents = vec![];
                 let mut documents_ids = vec![];
                 for id in ids {
@@ -544,15 +743,40 @@ impl Rag {
                         documents.push(document.page_content.to_string());
                     }
                 }
-                let data = RerankData::new(query.to_string(), documents, top_k);
-                let list = client.rerank(&data).await.context("Failed to rerank")?;
-                let ids: Vec<_> = list
-                    .into_iter()
-                    .take(top_k)
-                    .filter_map(|item| documents_ids.get(item.index).cloned())
-                    .collect();
-                debug!("rerank_ids: {ids:?}");
-                ids
+                if documents.is_empty() {
+                    vec![]
+                } else {
+                    let data = RerankData::new(query.to_string(), documents, top_k);
+                    match client.rerank(&data).await {
+                        Ok(list) => {
+                            let ids: Vec<_> = list
+                                .into_iter()
+                                .take(top_k)
+                                .filter_map(|item| documents_ids.get(item.index).cloned())
+                                .collect();
+                            debug!("rerank_ids: {ids:?}");
+                            ids
+                        }
+                        Err(err) => {
+                            warn!("Reranker '{model_id}' failed ({err:#}); falling back to RRF hybrid fusion");
+                            eprintln!(
+                                "{}",
+                                warning_text(&format!(
+                                    "⚠ {} '{model_id}': {err:#}\n  {}",
+                                    tr(
+                                        "Reranker call failed (falling back to Vector+BM25 RRF fusion) for",
+                                        "重排模型调用失败，已自动回退为「向量+BM25 RRF 混合融合」："
+                                    ),
+                                    tr(
+                                        "Hint: Some local backends (e.g. LM Studio) do not support POST /v1/rerank. Run `.set --save rag_reranker_model null` to disable it.",
+                                        "提示：部分本地后端（如 LM Studio）暂不支持 POST /v1/rerank 接口。可运行 `.set --save rag_reranker_model null` 关闭重排，或改用支持 /v1/rerank 的后端（如 llama-server --reranking / vLLM / SiliconFlow / Cohere / Jina）。"
+                                    )
+                                ))
+                            );
+                            rrf_fallback()
+                        }
+                    }
+                }
             }
             None => {
                 let ids = reciprocal_rank_fusion(
@@ -588,24 +812,24 @@ impl Rag {
         let texts = splitter.split_text(query);
         let embeddings_data = EmbeddingsData::new(texts, true);
         let embeddings = self.create_embeddings(embeddings_data, None).await?;
-        let output = self
+        let raw_hits: Vec<(DocumentId, f32)> = self
+            .index
             .hnsw
             .parallel_search(&embeddings, top_k, 30)
             .into_iter()
             .flat_map(|list| {
-                list.into_iter()
-                    .filter_map(|v| {
-                        let score = 1.0 - v.distance;
-                        if score > min_score {
-                            Some((DocumentId(v.d_id), score))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
+                list.into_iter().filter_map(|v| {
+                    let score = 1.0 - v.distance;
+                    if score > min_score {
+                        let doc_id = *self.index.hnsw_ids.get(v.d_id)?;
+                        Some((doc_id, score))
+                    } else {
+                        None
+                    }
+                })
             })
             .collect();
-        Ok(output)
+        Ok(dedup_and_truncate_hits(raw_hits, top_k))
     }
 
     async fn keyword_search(
@@ -614,7 +838,8 @@ impl Rag {
         top_k: usize,
         min_score: f32,
     ) -> Result<Vec<(DocumentId, f32)>> {
-        let results = self.bm25.search(query, top_k);
+        let tokenized_query = tokenize_for_bm25(query);
+        let results = self.index.bm25.search(&tokenized_query, top_k);
         let output: Vec<(DocumentId, f32)> = results
             .into_iter()
             .filter_map(|v| {
@@ -634,7 +859,10 @@ impl Rag {
         data: EmbeddingsData,
         spinner: Option<Spinner>,
     ) -> Result<EmbeddingsOutput> {
-        let embedding_client = init_client(&self.config, Some(self.embedding_model.clone()))?;
+        let embedding_client = Arc::new(init_client(
+            &self.config,
+            Some(self.embedding_model.clone()),
+        )?);
         let EmbeddingsData { texts, query } = data;
         let batch_size = self
             .data
@@ -642,7 +870,7 @@ impl Rag {
             .or_else(|| self.embedding_model.max_batch_size());
         let batch_size = match self.embedding_model.max_input_tokens() {
             Some(max_input_tokens) => {
-                let x = max_input_tokens / self.data.chunk_size;
+                let x = max_input_tokens / self.data.chunk_size.max(1);
                 match batch_size {
                     Some(y) => x.min(y),
                     None => x,
@@ -650,42 +878,95 @@ impl Rag {
             }
             None => batch_size.unwrap_or(1),
         };
-        let mut output = vec![];
-        let batch_chunks = texts.chunks(batch_size.max(1));
-        let batch_chunks_len = batch_chunks.len();
+        let chunks: Vec<Vec<String>> = texts
+            .chunks(batch_size.max(1))
+            .map(|c| c.to_vec())
+            .collect();
+        let batch_chunks_len = chunks.len();
         let retry_limit = env::var(get_env_name("embeddings_retry_limit"))
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(2);
-        for (index, texts) in batch_chunks.enumerate() {
-            progress(
-                &spinner,
-                format!("Creating embeddings [{}/{batch_chunks_len}]", index + 1),
-            );
-            let chunk_data = EmbeddingsData {
-                texts: texts.to_vec(),
-                query,
-            };
-            let mut retry = 0;
-            let chunk_output = loop {
-                retry += 1;
-                match embedding_client.embeddings(&chunk_data).await {
-                    Ok(v) => break v,
-                    Err(e) if retry < retry_limit => {
-                        debug!("retry {retry} failed: {e}");
-                        sleep(Duration::from_secs(2u64.pow(retry - 1))).await;
-                        continue;
-                    }
-                    Err(e) => {
-                        return Err(e).with_context(|| {
-                            format!("Failed to create embedding after {retry_limit} attempts")
-                        })?
-                    }
+            .unwrap_or(2)
+            .max(1);
+        let concurrency = env::var(get_env_name("embeddings_concurrency"))
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4)
+            .clamp(1, 16);
+
+        let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let batch_results: Vec<Result<EmbeddingsOutput>> =
+            stream::iter(chunks.into_iter().map(|chunk_texts| {
+                let client = Arc::clone(&embedding_client);
+                let spinner = spinner.clone();
+                let completed = Arc::clone(&completed);
+                async move {
+                    let chunk_data = EmbeddingsData {
+                        texts: chunk_texts,
+                        query,
+                    };
+                    let mut retry = 0;
+                    let chunk_output = loop {
+                        retry += 1;
+                        match client.embeddings(&chunk_data).await {
+                            Ok(v) => break v,
+                            Err(e) if retry < retry_limit => {
+                                debug!("retry {retry} failed: {e}");
+                                sleep(Duration::from_secs(2u64.pow(retry - 1))).await;
+                                continue;
+                            }
+                            Err(e) => {
+                                return Err(e).with_context(|| {
+                                    format!(
+                                        "Failed to create embedding after {retry_limit} attempts"
+                                    )
+                                })
+                            }
+                        }
+                    };
+                    let done = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    progress(
+                        &spinner,
+                        format!(
+                            "{} [{done}/{batch_chunks_len}]",
+                            tr("Creating embeddings", "正在生成向量")
+                        ),
+                    );
+                    Ok(chunk_output)
                 }
-            };
-            output.extend(chunk_output);
+            }))
+            .buffered(concurrency)
+            .collect()
+            .await;
+
+        let mut output = vec![];
+        for res in batch_results {
+            output.extend(res?);
         }
         Ok(output)
+    }
+}
+
+#[async_trait::async_trait]
+impl Retriever for Rag {
+    async fn retrieve(
+        &self,
+        query: &str,
+        top_k: usize,
+        min_score: f32,
+    ) -> Result<Vec<(DocumentId, f32)>> {
+        let (vec_hits, kw_hits) = tokio::join!(
+            self.vector_search(query, top_k, min_score),
+            self.keyword_search(query, top_k, min_score),
+        );
+        let vec_ids: Vec<DocumentId> = vec_hits?.into_iter().map(|(id, _)| id).collect();
+        let kw_ids: Vec<DocumentId> = kw_hits?.into_iter().map(|(id, _)| id).collect();
+        let fused = reciprocal_rank_fusion(vec![vec_ids, kw_ids], vec![1.125, 1.0], top_k);
+        Ok(fused
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, 1.0 / (i as f32 + 1.0)))
+            .collect())
     }
 }
 
@@ -774,11 +1055,20 @@ impl RagData {
             .extend(document_ids.into_iter().zip(embeddings));
     }
 
-    pub fn build_hnsw(&self) -> Hnsw<'static, f32, DistCosine> {
-        let hnsw = Hnsw::new(32, self.vectors.len(), 16, 200, DistCosine {});
-        let list: Vec<_> = self.vectors.iter().map(|(k, v)| (v, k.0)).collect();
+    pub fn build_hnsw(&self) -> (Hnsw<'static, f32, DistCosine>, Vec<DocumentId>) {
+        let hnsw = Hnsw::new(32, self.vectors.len().max(1), 16, 200, DistCosine {});
+        let mut ids = Vec::with_capacity(self.vectors.len());
+        let list: Vec<_> = self
+            .vectors
+            .iter()
+            .enumerate()
+            .map(|(idx, (k, v))| {
+                ids.push(*k);
+                (v, idx)
+            })
+            .collect();
         hnsw.parallel_insert(&list);
-        hnsw
+        (hnsw, ids)
     }
 
     pub fn build_bm25(&self) -> SearchEngine<DocumentId> {
@@ -786,7 +1076,8 @@ impl RagData {
         for (file_index, file) in self.files.iter() {
             for (document_index, document) in file.documents.iter().enumerate() {
                 let id = DocumentId::new(*file_index, document_index);
-                documents.push(bm25::Document::new(id, &document.page_content))
+                let tokenized = tokenize_for_bm25(&document.page_content);
+                documents.push(bm25::Document::new(id, tokenized))
             }
         }
         SearchEngineBuilder::<DocumentId>::with_documents(Language::English, documents)
@@ -829,8 +1120,8 @@ impl Default for RagDocument {
 
 pub type FileId = usize;
 
-#[derive(Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd)]
-pub struct DocumentId(usize);
+#[derive(Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct DocumentId(u64);
 
 impl Debug for DocumentId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -841,17 +1132,92 @@ impl Debug for DocumentId {
 
 impl DocumentId {
     pub fn new(file_index: usize, document_index: usize) -> Self {
-        let value = (file_index << (usize::BITS / 2)) | document_index;
-        Self(value)
+        let high = (file_index as u64) & 0xFFFF_FFFF;
+        let low = (document_index as u64) & 0xFFFF_FFFF;
+        Self((high << 32) | low)
     }
 
     pub fn split(self) -> (usize, usize) {
-        let value = self.0;
-        let low_mask = (1 << (usize::BITS / 2)) - 1;
-        let low = value & low_mask;
-        let high = value >> (usize::BITS / 2);
+        let high = (self.0 >> 32) as usize;
+        let low = (self.0 & 0xFFFF_FFFF) as usize;
         (high, low)
     }
+}
+
+/// Deduplicate vector hits across multi-chunk queries by keeping the max score
+/// per `DocumentId`, sorting descending by score, and truncating to `top_k`.
+pub(crate) fn dedup_and_truncate_hits(
+    hits: Vec<(DocumentId, f32)>,
+    top_k: usize,
+) -> Vec<(DocumentId, f32)> {
+    let mut best: HashMap<DocumentId, f32> = HashMap::new();
+    for (id, score) in hits {
+        best.entry(id)
+            .and_modify(|cur| {
+                if score > *cur {
+                    *cur = score;
+                }
+            })
+            .or_insert(score);
+    }
+    let mut sorted: Vec<(DocumentId, f32)> = best.into_iter().collect();
+    sorted.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    sorted.truncate(top_k);
+    sorted
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
+/// CJK-aware text preprocessor for BM25: preserves Latin/ASCII words verbatim
+/// while expanding CJK runs into space-separated unigrams and bigrams so
+/// Chinese/Japanese/Korean keyword queries match reliably.
+pub(crate) fn tokenize_for_bm25(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    let flush_cjk = |run: &mut Vec<char>, out: &mut String| {
+        if run.is_empty() {
+            return;
+        }
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        for &ch in run.iter() {
+            out.push(ch);
+            out.push(' ');
+        }
+        for pair in run.windows(2) {
+            out.push(pair[0]);
+            out.push(pair[1]);
+            out.push(' ');
+        }
+        run.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            cjk_run.push(ch);
+        } else {
+            flush_cjk(&mut cjk_run, &mut out);
+            out.push(ch);
+        }
+    }
+    flush_cjk(&mut cjk_run, &mut out);
+    out
 }
 
 fn select_embedding_model(models: &[Model]) -> Result<String> {
@@ -859,8 +1225,41 @@ fn select_embedding_model(models: &[Model]) -> Result<String> {
         .iter()
         .map(|v| SelectOption::new(v.id(), v.description()))
         .collect();
-    let result = Select::new("Select embedding model:", models).prompt()?;
+    let result = localized_select(
+        tr("Select embedding model:", "选择嵌入 (Embedding) 模型："),
+        models,
+    )
+    .prompt()?;
     Ok(result.value)
+}
+
+fn select_reranker_model(models: &[Model]) -> Result<Option<String>> {
+    let mut options = vec![SelectOption::new(
+        String::new(),
+        tr(
+            "None — use Vector + BM25 RRF hybrid fusion",
+            "不使用（采用 向量 + BM25 RRF 混合融合，推荐默认）",
+        )
+        .to_string(),
+    )];
+    options.extend(
+        models
+            .iter()
+            .map(|v| SelectOption::new(v.id(), v.description())),
+    );
+    let result = localized_select(
+        tr(
+            "Select reranker model (optional; requires backend /v1/rerank support):",
+            "选择重排 (Reranker) 模型（可选，需后端支持 /v1/rerank；LM Studio 暂不支持，建议选第一项）：",
+        ),
+        options,
+    )
+    .prompt()?;
+    if result.value.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(result.value))
+    }
 }
 
 #[derive(Debug)]
@@ -877,22 +1276,34 @@ impl SelectOption {
 
 impl std::fmt::Display for SelectOption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({})", self.value, self.description)
+        if self.value.is_empty() {
+            write!(f, "{}", self.description)
+        } else if self.description.is_empty() {
+            write!(f, "{}", self.value)
+        } else {
+            write!(f, "{} ({})", self.value, self.description)
+        }
     }
 }
 
 fn set_chunk_size(model: &Model) -> Result<usize> {
     let default_value = model.default_chunk_size().to_string();
-    let help_message = model
-        .max_tokens_per_chunk()
-        .map(|v| format!("The model's max_tokens is {v}"));
+    let help_message = model.max_tokens_per_chunk().map(|v| {
+        format!(
+            "{} {v}",
+            tr(
+                "The model's max tokens per chunk is",
+                "该模型单块最大 Token 上限为"
+            )
+        )
+    });
 
-    let mut text = Text::new("Set chunk size:")
+    let mut text = Text::new(tr("Set chunk size:", "设置分块大小（字符数）："))
         .with_default(&default_value)
         .with_validator(move |text: &str| {
             let out = match text.parse::<usize>() {
                 Ok(_) => Validation::Valid,
-                Err(_) => Validation::Invalid("Must be a integer".into()),
+                Err(_) => Validation::Invalid(msg_must_be_int().into()),
             };
             Ok(out)
         });
@@ -900,28 +1311,38 @@ fn set_chunk_size(model: &Model) -> Result<usize> {
         text = text.with_help_message(help_message);
     }
     let value = text.prompt()?;
-    value.parse().map_err(|_| anyhow!("Invalid chunk_size"))
+    value
+        .parse()
+        .map_err(|_| anyhow!("{}", tr("Invalid chunk_size", "无效的分块大小")))
 }
 
-fn set_chunk_overlay(default_value: usize) -> Result<usize> {
-    let value = Text::new("Set chunk overlay:")
+fn set_chunk_overlap(default_value: usize) -> Result<usize> {
+    let value = Text::new(tr("Set chunk overlap:", "设置分块重叠大小（字符数）："))
         .with_default(&default_value.to_string())
         .with_validator(move |text: &str| {
             let out = match text.parse::<usize>() {
                 Ok(_) => Validation::Valid,
-                Err(_) => Validation::Invalid("Must be a integer".into()),
+                Err(_) => Validation::Invalid(msg_must_be_int().into()),
             };
             Ok(out)
         })
         .prompt()?;
-    value.parse().map_err(|_| anyhow!("Invalid chunk_overlay"))
+    value
+        .parse()
+        .map_err(|_| anyhow!("{}", tr("Invalid chunk_overlap", "无效的分块重叠大小")))
 }
 
 fn add_documents() -> Result<Vec<String>> {
-    let text = Text::new("Add documents:")
-        .with_validator(required!("This field is required"))
-        .with_help_message("e.g. file;dir/;dir/**/*.{md,mdx};loader:resource;url;website/**")
-        .prompt()?;
+    let text = Text::new(tr(
+        "Add documents (separated by ';'):",
+        "添加文档路径（多个路径用分号 `;` 分隔）：",
+    ))
+    .with_validator(required!(msg_required()))
+    .with_help_message(tr(
+        "e.g. README.md;docs/;src/**/*.rs;https://example.com;https://docs.example.com**",
+        "示例：README.md;docs/;src/**/*.rs;https://example.com（多个用 ; 分隔）",
+    ))
+    .prompt()?;
     let paths = text
         .split(';')
         .filter_map(|v| {
@@ -1007,4 +1428,82 @@ fn reciprocal_rank_fusion(
         .take(top_k)
         .map(|(v, _)| v)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_document_id_64bit_roundtrip() {
+        let id = DocumentId::new(100_000, 70_000);
+        assert_eq!(id.split(), (100_000, 70_000));
+    }
+
+    #[test]
+    fn test_dedup_and_truncate_hits() {
+        let id1 = DocumentId::new(0, 1);
+        let id2 = DocumentId::new(0, 2);
+        let id3 = DocumentId::new(0, 3);
+        let hits = vec![(id1, 0.4), (id2, 0.9), (id1, 0.8), (id3, 0.5)];
+        let out = dedup_and_truncate_hits(hits, 2);
+        assert_eq!(out, vec![(id2, 0.9), (id1, 0.8)]);
+    }
+
+    #[test]
+    fn test_cjk_bm25_tokenization_and_search() {
+        let mut data = RagData::new("embed".into(), 500, 50, None, 3, None);
+        let id0 = DocumentId::new(0, 0);
+        let id1 = DocumentId::new(1, 0);
+        data.files.insert(
+            0,
+            RagFile {
+                hash: "h0".into(),
+                path: "zh.md".into(),
+                documents: vec![RagDocument::new("人工智能大语言模型检索增强生成")],
+            },
+        );
+        data.files.insert(
+            1,
+            RagFile {
+                hash: "h1".into(),
+                path: "en.md".into(),
+                documents: vec![RagDocument::new("Rust systems programming language")],
+            },
+        );
+        let bm25 = data.build_bm25();
+        let q = tokenize_for_bm25("检索增强");
+        let hits = bm25.search(&q, 5);
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].document.id, id0);
+
+        let q_en = tokenize_for_bm25("Rust programming");
+        let hits_en = bm25.search(&q_en, 5);
+        assert!(!hits_en.is_empty());
+        assert_eq!(hits_en[0].document.id, id1);
+    }
+
+    #[test]
+    fn test_rag_store_yaml_and_bincode_roundtrip() {
+        let mut data = RagData::new("openai:embed".into(), 512, 32, None, 5, Some(16));
+        let id = DocumentId::new(2, 5);
+        data.vectors.insert(id, vec![0.25, -0.5, 1.0, 3.5]);
+        let store = FileRagStore;
+
+        let yaml_guard = TempFileGuard::new(temp_file("-rag-test-", ".yaml"));
+        store.save(yaml_guard.path(), &data).unwrap();
+        let loaded_yaml = store.load(yaml_guard.path()).unwrap();
+        assert_eq!(
+            loaded_yaml.vectors.get(&id),
+            Some(&vec![0.25, -0.5, 1.0, 3.5])
+        );
+
+        let bin_guard = TempFileGuard::new(temp_file("-rag-test-", ".bin"));
+        store.save(bin_guard.path(), &data).unwrap();
+        let loaded_bin = store.load(bin_guard.path()).unwrap();
+        assert_eq!(
+            loaded_bin.vectors.get(&id),
+            Some(&vec![0.25, -0.5, 1.0, 3.5])
+        );
+    }
 }
