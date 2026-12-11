@@ -1068,5 +1068,11 @@ mod tests {
 
         let unrelated = anyhow!("HTTP status: 429 too many requests");
         assert!(!is_response_format_unsupported_error(&unrelated));
+
+        let transient_mentioning_rf =
+            anyhow!("HTTP status: 503 temporarily unavailable while handling response_format");
+        assert!(!is_response_format_unsupported_error(
+            &transient_mentioning_rf
+        ));
     }
 }

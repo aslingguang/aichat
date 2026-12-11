@@ -1,4 +1,4 @@
-# aichat-lg: All-in-one LLM CLI Tool
+# aichat-lg: Personal Offline AI Pipeline Operator
 
 [![CI](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml/badge.svg)](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml)
 [![Crates](https://img.shields.io/crates/v/aichat-lg.svg)](https://crates.io/crates/aichat-lg)
@@ -6,18 +6,24 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-`aichat-lg` is an enhanced all-in-one LLM CLI tool featuring Shell Assistant, CMD & REPL Mode, RAG, AI Tools & Agents, Interactive Configuration Center, Progressive Multi-Level Tab Completion, and more.
+> **Personal offline AI pipeline operator (`jq` for the AI era):** millisecond cold start, zero-dependency single binary, auto-discovered local models, deterministic structured output (`--schema` / `--json`), clean `stdout`/`stderr` separation, and semantic exit codes.
+
+`aichat-lg` also includes Shell Assistant, CMD & REPL modes, built-in hybrid RAG, local script tools, an interactive Configuration Center, and progressive multi-level Tab completion.
 
 > **Fork Notice:** This project is forked from [sigoden/aichat](https://github.com/sigoden/aichat). It uses an independent package/binary name (`aichat-lg`), config directory (`~/.config/aichat-lg`), and environment variable prefix (`AICHAT_LG_*`), so it can coexist cleanly with upstream `aichat` or be installed directly via Cargo.
 
 ## Key Improvements over Upstream `sigoden/aichat`
 
-Compared to upstream [sigoden/aichat](https://github.com/sigoden/aichat) (v0.30.0), `aichat-lg` (v0.34.0) focuses on a **zero-doc, zero-build, zero-manual-YAML** terminal workflow:
+Compared to upstream [sigoden/aichat](https://github.com/sigoden/aichat) (v0.30.0), `aichat-lg` (v0.35.0) focuses on **deterministic offline AI pipelines** and a **zero-doc, zero-build, zero-manual-YAML** terminal workflow:
 
+- **Deterministic Structured Output & Semantic Exit Codes (`--json` / `--schema` / `--schema-retries`)**: Built for shell, PowerShell, and CI pipelines (`cmd | aichat-lg --schema ... | jq`):
+  - **Three Schema inputs**: `--schema` accepts a JSON Schema file path, inline `{...}` JSON Schema, or concise shorthand (`type:str,breaking:bool,severity:str[low|mid|high],files:str[],note?:str`) reusing the `@param` type DSL.
+  - **Double-layer non-streaming & clean `stdout`**: Forces non-streaming at both CLI and request layers, strips `<think>` tags and Markdown fences, validates locally with self-correction retries (`--schema-retries`, default `2`), automatically falls back to prompt-guided JSON when a provider rejects native `response_format` (e.g. LM Studio), and writes warnings/errors/tool echoes strictly to `stderr` so `stdout` carries only validated single-line JSON (or stays empty on failure).
+  - **Semantic exit codes (`0/1/2/3/4/5/130`)**: Distinguishes invalid arguments/schemas (`2`), transient network/429/5xx errors (`3`), schema validation exhaustion (`4`), tool failure/`max_tool_rounds` exhaustion (`5`), and Ctrl+C interruption (`130`).
 - **Zero-Build Dual-Track Function Calling & Tool Runtime (`functions/tools/`)**: Replaces upstream's external `argc` + `jq` + shim build toolchain (`llm-functions`) with a single zero-build workspace:
   - **Script-first track (`functions/tools/<name>.<py|ps1|sh|js>`)**: Drop any standalone script carrying `# @tool` / `# @param` tags (or a `/// aichat-tool` YAML block); declarations are statically parsed live (< 8 KiB header read, no disk cache, no subprocesses), dispatched directly by file extension, and capture `stdout` automatically (`@output auto`).
   - **Declarative CLI track (`functions/tools/<name>.json`)**: Non-programmers can bind existing CLI tools or scripts via `x_tool.command`, explicit `interpreter`, `cwd`, `cli_flags` (flags, arrays, negated booleans `!--no-flag`), and `stdin_param` — executed natively by Rust `TokioCommand` with zero wrapper scripts and automatic `.venv` detection for `.py` targets.
-  - **MCP-ready architecture & safety guardrails**: Multi-source `ToolSourceProvider` registry (`ScriptDirProvider` < optional `functions.json` override < `tools/*.json`, unified for global and agent scopes), lossless `JsonSchema` (`extra` + `raw_schema` preserving `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`), immediate parse error reporting with `file:line`, plus `--add-tool`, `--update-tool`, `--inspect-tool`, `--dump-tools`, `--test-tool`, `--delete-tool`, and guardrails (`max_tool_rounds`, `tool_timeout`, `tool_error_feedback`, `tool_concurrency: 1`).
+  - **Multi-source tool registry & safety guardrails**: Multi-source `ToolSourceProvider` registry (`ScriptDirProvider` < optional `functions.json` override < `tools/*.json`, unified for global and agent scopes), lossless `JsonSchema` (`extra` + `raw_schema` preserving `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`), immediate parse error reporting with `file:line`, plus `--add-tool`, `--update-tool`, `--inspect-tool`, `--dump-tools`, `--test-tool`, `--delete-tool`, and guardrails (`max_tool_rounds`, `tool_timeout`, `tool_error_feedback`, `tool_concurrency: 1`).
 - **Unified Configuration Center & Custom Presets (`--config` / `.config`)**: Interactive categorized configuration center covering all 40+ top-level `config.yaml` options with fuzzy search, live effect & recommendation hints, `AICHAT_LG_*` env-override warnings, `list`/`get`/`set`/`unset` commands (including `mapping_tools` & `document_loaders` map entries), 4 built-in presets (`daily`, `coding`, `session`, `pipe`), and custom user presets (`save-preset` / `delete-preset` in `presets/`).
 - **Comment-Preserving Atomic YAML Editor & Full CLI CRUD**: Every provider, model, role, session, agent, RAG, macro, and tool can be added, updated, or deleted from the CLI without editing YAML by hand — writes are atomic and **preserve all YAML comments**. Includes live model discovery & smart merging (`--update-models`, `--update-all-models`), per-model metadata editing (`--update-model`), interactive RAG creation/editing (`--add-rag`, `--update-rag`, `--init-rag`), agent wizards with hot-reload (`--add-agent`, `--update-agent`), and confirmation prompts for interactive deletions.
 - **Built-in Zero-Doc Handbook & Health Diagnostics (`--guide` / `--doctor`)**: Built-in bilingual manual (`--guide [topic]`, `.guide`, `--config help [group|key|all]`) and one-command environment diagnostics (`--doctor`) checking `config.yaml` syntax/schema, active env overrides, external dependencies, tool target availability & declaration parse errors, and default model connectivity.
@@ -26,11 +32,12 @@ Compared to upstream [sigoden/aichat](https://github.com/sigoden/aichat) (v0.30.
 
 ### At-a-Glance Comparison: Upstream `aichat` vs `aichat-lg`
 
-| Area | Upstream `sigoden/aichat` (v0.30.0) | `aichat-lg` (v0.34.0) |
+| Area | Upstream `sigoden/aichat` (v0.30.0) | `aichat-lg` (v0.35.0) |
 | --- | --- | --- |
+| **Structured Output & Exit Codes** | Free-form text only; generic exit code `1` for errors | `--json`, `--schema` (file/inline/shorthand), `--schema-retries`, local JSON Schema validation, native `response_format` fallback, clean `stdout`/`stderr`, semantic exit codes (`0/1/2/3/4/5/130`) |
 | **Tool Declaration & Dispatch** | External `llm-functions` repo + `argc`/`jq` build step generating `.cmd`/symlink shims into `bin/`; `functions.json` only | Unified zero-build `functions/tools/` workspace: live `@tool` / `/// aichat-tool` script header parsing + Rust-native declarative CLI binding (`.json` with `command`/`interpreter`/`cwd`/`stdin_param`/`.venv`); optional `functions.json` override & `bin/` compatible |
 | **Tool Debugging & Guardrails** | No built-in CLI tool CRUD/test/inspect; synchronous execution with no timeout or error feedback | `--add-tool`/`--update-tool`/`--inspect-tool`/`--dump-tools`/`--test-tool`/`--delete-tool`, REPL `.tools`; async executor with `tool_timeout` (default `60s`), `max_tool_rounds`, `tool_error_feedback`, `tool_concurrency` (default `1`), output truncation guard |
-| **Schema Fidelity (MCP-Ready)** | Fixed 8-field `JsonSchema` struct (unknown keywords dropped); single-file `Functions::init` | Lossless `JsonSchema` (`extra` + `raw_schema` passthrough for `$ref`/`oneOf`/`format`/`additionalProperties`) + pluggable `ToolSourceProvider` merge pipeline |
+| **Lossless Tool Schema** | Fixed 8-field `JsonSchema` struct (unknown keywords dropped); single-file `Functions::init` | Lossless `JsonSchema` (`extra` + `raw_schema` passthrough for `$ref`/`oneOf`/`format`/`additionalProperties`) + pluggable `ToolSourceProvider` merge pipeline |
 | **Config & Resource CRUD** | Manual YAML editing; only `--list-*` flags | `--config` center + presets + comment-preserving atomic YAML editor; full `--add-*`/`--update-*`/`--delete-*` for providers, models, roles, sessions, agents, RAGs, macros, tools |
 | **Interactive Selection & Completion** | Basic static shell completions; flags require exact argument values | Omitting values opens built-in fuzzy picker with preview; progressive multi-level `<Tab>` completion across pwsh/bash/zsh/fish/nu |
 | **Docs, Diagnostics & i18n** | External wiki only; English-only UI | Built-in bilingual `--guide` & `--config help`; `--doctor` health check; full English/Chinese UI (`--language en\|zh\|auto`) |
@@ -69,6 +76,8 @@ aichat-lg --language zh         # switch the UI language for this run (en, zh, a
 aichat-lg                       # start the Chat-REPL
 aichat-lg -e "find files larger than 100MB"   # Shell Assistant
 aichat-lg -f src/ Cargo.toml -- "review this crate"
+git diff --staged | aichat-lg --schema 'type:str,breaking:bool,summary:str' | jq -e '.breaking == false'
+cat app.log | aichat-lg --json "extract error summary"
 ```
 
 Every selection flag (`--model`, `--role`, `--session`, `--agent`, `--rag`, `--macro`, `--config`) opens an interactive fuzzy picker or menu when its value is omitted.
@@ -140,6 +149,41 @@ Full CRUD from the command line — no manual YAML editing required. Interactive
 | `--set-default-model [MODEL]` | Set and save the default chat model |
 | `--list-models` | List all available chat models |
 | `--sync-models` | Sync built-in provider model metadata from the remote `models.yaml` |
+
+### Structured Output & Semantic Exit Codes (`--json` / `--schema`)
+
+Use `aichat-lg` as a deterministic pipeline operator in Shell, PowerShell, or CI scripts:
+
+```sh
+# Shorthand schema piped directly into jq
+git diff --staged | aichat-lg --schema 'type:str,breaking:bool,summary:str' | jq -e '.breaking == false'
+
+# Optional field, enum, and array shorthand
+cat issue.txt | aichat-lg --schema 'severity:str[low|mid|high],tags:str[],note?:str'
+
+# Inline JSON Schema or existing .json schema file
+cat payload.txt | aichat-lg --schema ./schema.json --schema-retries 3
+
+# Any valid JSON object/array (auto-falls back if backend rejects native response_format)
+cat app.log | aichat-lg --json "extract errors"
+```
+
+- **`--json`**: Requires a valid JSON object or array on `stdout`. Mutually exclusive with `--schema`, `-e/--execute`, and REPL mode.
+- **`--schema <PATH|INLINE_JSON|SHORTHAND>`**: Resolves in order: (1) readable file path, (2) inline JSON starting with `{`, (3) shorthand `field[?]:type` (reusing `@param` types: `str`, `int`, `num`, `bool`, `str[a|b]`, `T[]`). Unenforced JSON Schema assertion keywords (e.g. `format`, `if`/`then`/`else`) emit a deduplicated warning to `stderr`.
+- **`--schema-retries <N>`** (default `2`): Feeds exact validation errors back to the model for self-correction. If retries are exhausted, `stdout` stays **empty** and the process exits with code `4`.
+- **Non-streaming & `--dry-run` note**: `--json` / `--schema` always force non-streaming and emit validated single-line JSON to `stdout` (progress, warnings, and tool echoes go to `stderr`). Combining `--json`/`--schema` with `--dry-run` skips remote calls and validation to print a debug preview (`exit=0`) — intended for local debugging only, not production JSON pipelines.
+
+**Semantic Exit Codes:**
+
+| Exit Code | Meaning | Pipeline Handling |
+| :---: | --- | --- |
+| `0` | Success (validated single-line JSON on `stdout` under `--json`/`--schema`; debug preview under `--dry-run`) | Pass to `jq` / downstream |
+| `1` | General runtime error (or `--pick` cancelled) | Abort and alert |
+| `2` | Invalid CLI arguments, flag conflicts, or invalid Schema spec | Fail fast (do not retry) |
+| `3` | Transient network / 429 rate-limit / 5xx error | Safe to backoff & retry |
+| `4` | Model output failed JSON / Schema validation after retries (`stdout` is empty) | Switch model or review |
+| `5` | Tool execution failed/timed out or `max_tool_rounds` exhausted | Fallback per workflow |
+| `130` | Interrupted by Ctrl+C / SIGINT (note: non-interactive Windows console event delivery is OS-limited) | Exit cleanly |
 
 ### CMD Mode
 
@@ -391,7 +435,7 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 | Tool | `--use-tools`/`--tools`, `--add-tool`, `--update-tool`, `--inspect-tool`, `--dump-tools`, `--test-tool`, `--delete-tool`, `--list-tools` |
 | RAG | `--rag`, `--add-rag`, `--update-rag`, `--init-rag`, `--rebuild-rag`, `--delete-rag`, `--list-rags` |
 | Macro | `--macro`, `--add-macro`, `--update-macro`, `--delete-macro`, `--list-macros` |
-| General | `--config [ARGS]`, `--guide [TOPIC]`, `--doctor`, `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
+| General | `--json`, `--schema <SPEC>`, `--schema-retries <N>`, `--config [ARGS]`, `--guide [TOPIC]`, `--doctor`, `--language`, `--set-language`, `--completions`, `--prompt`, `-f/--file`, `-e/--execute`, `-c/--code`, `-S/--no-stream`, `--dry-run`, `--info`, `--serve`, `-h/--help`, `-V/--version` |
 
 Run `aichat-lg --help` (or `aichat-lg --language zh --help`) for grouped, localized help, `aichat-lg --guide` for the built-in quick handbook, or `aichat-lg --config help` for detailed configuration recommendations.
 

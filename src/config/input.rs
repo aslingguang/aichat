@@ -590,13 +590,20 @@ fn read_media_to_data_url(image_path: &str) -> Result<String> {
 }
 
 pub fn append_system_instruction(messages: &mut Vec<Message>, instruction: &str) {
+    let trimmed = instruction.trim();
+    if trimmed.is_empty() {
+        return;
+    }
     if let Some(first) = messages.first_mut() {
         if first.role.is_system() {
             if let MessageContent::Text(ref mut text) = first.content {
+                if text.contains(trimmed) {
+                    return;
+                }
                 if !text.is_empty() {
                     text.push_str("\n\n");
                 }
-                text.push_str(instruction);
+                text.push_str(trimmed);
                 return;
             }
         }
@@ -605,7 +612,7 @@ pub fn append_system_instruction(messages: &mut Vec<Message>, instruction: &str)
         0,
         Message::new(
             MessageRole::System,
-            MessageContent::Text(instruction.to_string()),
+            MessageContent::Text(trimmed.to_string()),
         ),
     );
 }
@@ -639,5 +646,31 @@ mod tests {
         let data = input.prepare_completion_data(&model, true).unwrap();
         assert!(!data.stream);
         assert_eq!(data.response_format, Some(rf));
+    }
+
+    #[test]
+    fn test_append_system_instruction_deduplicates_json_fallback() {
+        let model = Model::new("openai", "gpt-4o-mini");
+        let cfg = Config {
+            model: model.clone(),
+            ..Default::default()
+        };
+        let global = Arc::new(RwLock::new(cfg));
+
+        let mut input = Input::from_str(&global, "hello", None);
+        input.set_response_format(Some(ResponseFormat::JsonObject));
+
+        let mut data = input.prepare_completion_data(&model, false).unwrap();
+        let rf = data.response_format.take().unwrap();
+        let instruction = rf.prompt_instruction();
+
+        // Simulate fallback in `chat_completions` calling `append_system_instruction` again.
+        append_system_instruction(&mut data.messages, &instruction);
+
+        let sys_text = match &data.messages[0].content {
+            MessageContent::Text(t) => t.as_str(),
+            _ => panic!("expected text system message"),
+        };
+        assert_eq!(sys_text.matches(instruction.trim()).count(), 1);
     }
 }

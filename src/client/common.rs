@@ -74,15 +74,21 @@ pub fn is_transient_error(err: &anyhow::Error) -> bool {
 /// when `json_object` is sent, or backends rejecting `json_schema` / `responseJsonSchema`).
 pub fn is_response_format_unsupported_error(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
-    msg.contains("response_format")
+    let mentions_rf = msg.contains("response_format")
         || msg.contains("response_json_schema")
         || msg.contains("responsejsonschema")
-        || ((msg.contains("json_object") || msg.contains("json_schema"))
-            && (msg.contains("not support")
-                || msg.contains("unsupported")
-                || msg.contains("must be")
-                || msg.contains("invalid")
-                || msg.contains("unknown")))
+        || msg.contains("json_object")
+        || msg.contains("json_schema");
+    let indicates_rejection = msg.contains("not support")
+        || msg.contains("unsupported")
+        || msg.contains("must be")
+        || msg.contains("invalid")
+        || msg.contains("unknown")
+        || msg.contains("unrecognized")
+        || msg.contains("not allowed")
+        || msg.contains("cannot use")
+        || msg.contains("only supports");
+    mentions_rf && indicates_rejection
 }
 
 fn parse_retry_after_secs(err: &anyhow::Error) -> Option<u64> {
@@ -154,16 +160,6 @@ pub trait Client: Sync + Send {
             }
             match self.chat_completions_inner(&client, data).await {
                 Ok(out) => return Ok(out),
-                Err(err)
-                    if had_native_rf
-                        && !fallback_without_native_rf
-                        && is_response_format_unsupported_error(&err) =>
-                {
-                    warn!(
-                        "Provider rejected native response_format ({err:#}); falling back to prompt-guided JSON + local validation"
-                    );
-                    fallback_without_native_rf = true;
-                }
                 Err(err) if attempt < retry_limit && is_transient_error(&err) => {
                     let wait = retry_backoff_duration(attempt, &err);
                     warn!(
@@ -174,6 +170,16 @@ pub trait Client: Sync + Send {
                     );
                     tokio::time::sleep(wait).await;
                     attempt += 1;
+                }
+                Err(err)
+                    if had_native_rf
+                        && !fallback_without_native_rf
+                        && is_response_format_unsupported_error(&err) =>
+                {
+                    warn!(
+                        "Provider rejected native response_format ({err:#}); falling back to prompt-guided JSON + local validation"
+                    );
+                    fallback_without_native_rf = true;
                 }
                 Err(err) => return Err(err).with_context(|| "Failed to call chat-completions api"),
             }

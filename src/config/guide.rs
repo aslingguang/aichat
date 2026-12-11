@@ -1558,6 +1558,20 @@ fn print_guide_overview() {
         "  aichat-lg -c \"python quicksort\"    # {}",
         tr("Output pure code only", "仅输出纯代码块")
     );
+    println!(
+        "  git diff --staged | aichat-lg --schema 'type:str,breaking:bool,summary:str' # {}",
+        tr(
+            "Structured JSON output with local Schema validation",
+            "结构化 JSON 输出与本地 Schema 校验（可直连 jq 管道）"
+        )
+    );
+    println!(
+        "  cat log.txt | aichat-lg --json \"extract errors\"                            # {}",
+        tr(
+            "Require valid JSON output (auto-fallback & self-correct)",
+            "要求输出合法 JSON（自动降级与校验重试）"
+        )
+    );
 
     println!(
         "\n{}",
@@ -2417,6 +2431,91 @@ fn print_guide_workflows() {
         tr(
             "Generate tool declaration & script skeleton, or enable tools (`--guide tools`)",
             "生成工具声明与脚本骨架，或启用工具调用（详见 `--guide tools`）"
+        )
+    );
+
+    println!(
+        "\n  {}",
+        tr(
+            "Structured Output & Pipeline Primitives (--json / --schema / --schema-retries):",
+            "结构化输出与管道算子（--json / --schema / --schema-retries）："
+        )
+    );
+    println!(
+        "    aichat-lg --json \"...\"                 # {}",
+        tr(
+            "Force non-streaming valid JSON object/array on stdout (auto-fallback if native response_format is rejected)",
+            "强制非流式输出合法 JSON 对象/数组到 stdout（后端拒收原生 response_format 时自动降级）"
+        )
+    );
+    println!(
+        "    aichat-lg --schema '<SPEC>' \"...\"      # {}",
+        tr(
+            "Validate output against file path, inline JSON Schema, or shorthand (e.g. 'type:str,breaking:bool,note?:str')",
+            "按 JSON Schema 文件、内联 JSON 或速记语法（如 'type:str,breaking:bool,note?:str'）本地校验输出"
+        )
+    );
+    println!(
+        "    aichat-lg --schema-retries <N>         # {}",
+        tr(
+            "Max local validation self-correction retries (default: 2; errors/warnings always go to stderr)",
+            "本地校验失败后的最大自纠重试次数（默认 2；告警与报错一律写入 stderr，不污染 stdout）"
+        )
+    );
+    println!(
+        "\n  {}",
+        tr(
+            "Semantic Exit Codes (for shell / PowerShell / CI pipelines):",
+            "语义化退出码（面向 Shell / PowerShell / CI 管道）："
+        )
+    );
+    println!(
+        "    0   {}",
+        tr(
+            "Success (under --json/--schema, stdout is guaranteed validated single-line JSON; --dry-run prints debug preview only)",
+            "成功（--json/--schema 正常模式下保证 stdout 为已校验单行 JSON；--dry-run 仅输出调试预览）"
+        )
+    );
+    println!(
+        "    1   {}",
+        tr(
+            "General runtime error (or --pick cancelled)",
+            "通用运行时错误（或 --pick 交互取消）"
+        )
+    );
+    println!(
+        "    2   {}",
+        tr(
+            "Invalid CLI arguments, flag conflicts, or invalid Schema spec",
+            "CLI 参数非法、参数冲突或 Schema 定义无效"
+        )
+    );
+    println!(
+        "    3   {}",
+        tr(
+            "Transient network / rate-limit / 5xx error (safe to backoff & retry)",
+            "网络超时、429 限流或 5xx 瞬态错误（外部脚本可退避重试）"
+        )
+    );
+    println!(
+        "    4   {}",
+        tr(
+            "Model output failed JSON / Schema validation after retries (stdout stays empty)",
+            "模型输出经重试后仍未通过 JSON / Schema 校验（stdout 保持为空）"
+        )
+    );
+    println!(
+        "    5   {}",
+        tr(
+            "Tool execution failed/timed out or max_tool_rounds exhausted",
+            "工具执行失败/超时或触达 max_tool_rounds 上限"
+        )
+    );
+    println!(
+        "    130 {}",
+        tr(
+            "Interrupted by Ctrl+C / SIGINT",
+            "用户中断（Ctrl+C / SIGINT）"
         )
     );
 

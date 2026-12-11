@@ -1,4 +1,4 @@
-# aichat-lg：全功能大语言模型命令行工具
+# aichat-lg：自用离线 AI 管道算子
 
 [![CI](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml/badge.svg)](https://github.com/aslingguang/aichat-lg/actions/workflows/ci.yaml)
 [![Crates](https://img.shields.io/crates/v/aichat-lg.svg)](https://crates.io/crates/aichat-lg)
@@ -6,18 +6,24 @@
 
 [English](./README.md) | **简体中文**
 
-`aichat-lg` 是一款增强型全功能 LLM 命令行工具，集成了 Shell 助手、CMD 与 REPL 模式、RAG、AI 工具与智能体、交互式配置中心、多级 Tab 自动补全与一键诊断等能力。
+> **自用离线 AI 管道算子（AI 时代的 `jq`）：毫秒级冷启动、自动发现本地模型、零副作用的确定性命令行原语。**
+
+`aichat-lg` 以单文件零依赖 Rust 二进制提供确定性结构化输出（`--schema` / `--json`）、纯净 `stdout`/`stderr` 分工与语义化退出码，同时内置 Shell 助手、CMD 与 REPL 模式、本地混合 RAG、单文件脚本工具、交互式配置中心与多级 Tab 补全。
 
 > **Fork 说明：** 本项目 fork 自 [sigoden/aichat](https://github.com/sigoden/aichat)。项目使用独立的包名与可执行文件名（`aichat-lg`）、独立配置目录（`~/.config/aichat-lg`）以及独立环境变量前缀（`AICHAT_LG_*`），支持直接通过 Cargo 安装并与原版 `aichat` 干净共存。
 
 ## 相对于原版 `sigoden/aichat` 的核心改进
 
-相较于上游 [sigoden/aichat](https://github.com/sigoden/aichat)（v0.30.0），`aichat-lg`（v0.34.0）围绕 **“免查文档、零构建工具调用、免手改 YAML”** 做了系统性增强：
+相较于上游 [sigoden/aichat](https://github.com/sigoden/aichat)（v0.30.0），`aichat-lg`（v0.35.0）围绕 **“确定性离线 AI 管道算子”** 与 **“免查文档、零构建工具调用、免手改 YAML”** 做了系统性增强：
 
+- **确定性结构化输出与语义退出码（`--json` / `--schema` / `--schema-retries`）**：面向 Shell / PowerShell / CI 管道（`cmd | aichat-lg --schema ... | jq`）：
+  - **三种 Schema 输入**：`--schema` 按顺序支持 JSON Schema 文件路径、内联 `{...}` JSON Schema 与速记语法（`type:str,breaking:bool,severity:str[low|mid|high],files:str[],note?:str`），复用 `@param` 类型 DSL。
+  - **双层强制非流式与纯净 `stdout`**：入口与请求组装双层强制关闭流式，内存剥离 `<think>` 与 Markdown 围栏，本地校验失败自动回灌错误重试（`--schema-retries`，默认 `2`）；后端拒收原生 `response_format`（如 LM Studio）时自动降级为系统提示 + 本地校验；告警、报错与工具回显一律走 `stderr`，`stdout` 仅承载已校验的单行 JSON（失败时为空）。
+  - **语义化退出码（`0/1/2/3/4/5/130`）**：精准区分参数/Schema 非法（`2`）、网络/429/5xx 瞬态错误（`3`）、校验重试耗尽（`4`）、工具失败/`max_tool_rounds` 耗尽（`5`）与 Ctrl+C 中断（`130`）。
 - **零构建双轨工具调用系统（`functions/tools/`）**：彻底摆脱上游 `llm-functions` 依赖 `argc`、`jq`、Git Bash 与 `.cmd`/软链 shim 的繁琐构建流，收敛为单一零构建工作区：
   - **脚本优先轨（`functions/tools/<工具名>.<py|ps1|sh|js>`）**：直接把单文件脚本放进目录，顶部写 `# @tool` / `# @param` 注解（或 `/// aichat-tool` YAML 块）即可实时解析声明（仅读前 8 KiB 头部、无磁盘缓存失效问题、无需 build），按扩展名直调解释器且默认自动捕获 `stdout`（`@output auto`）。
   - **声明式直调轨（`functions/tools/<工具名>.json`）**：不懂代码的用户可直接通过 `x_tool.command`、显式 `interpreter`、`cwd`、`cli_flags`（支持选项、数组重复传参、`!--no-flag` 反义开关）与 `stdin_param` 绑定现成命令行工具或脚本，由 Rust `TokioCommand` 原生拼参执行，不生成中间包装脚本，且 `.py` 目标自动探测同级/上级 `.venv` 虚拟环境。
-  - **面向 MCP 的多来源架构与安全护栏**：`ToolSourceProvider` 可插拔合并管道（`ScriptDirProvider` < 可选 `functions.json` 覆写 < `tools/*.json`，全局与 Agent 作用域统一），无损 `JsonSchema`（`extra` + `raw_schema` 完整透传 `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`），解析失败启动即带 `文件:行号` 报错；内置 `--add-tool` / `--update-tool` / `--inspect-tool` / `--dump-tools` / `--test-tool` / `--delete-tool`，并配备 `max_tool_rounds`、`tool_timeout`、`tool_error_feedback`、`tool_concurrency: 1` 与输出截断护栏。
+  - **多来源工具注册表与安全护栏**：`ToolSourceProvider` 可插拔合并管道（`ScriptDirProvider` < 可选 `functions.json` 覆写 < `tools/*.json`，全局与 Agent 作用域统一），无损 `JsonSchema`（`extra` + `raw_schema` 完整透传 `$ref`/`$defs`/`oneOf`/`format`/`additionalProperties`），解析失败启动即带 `文件:行号` 报错；内置 `--add-tool` / `--update-tool` / `--inspect-tool` / `--dump-tools` / `--test-tool` / `--delete-tool`，并配备 `max_tool_rounds`、`tool_timeout`、`tool_error_feedback`、`tool_concurrency: 1` 与输出截断护栏。
 - **统一配置中心与自定义预设系统（`--config` / `.config`）**：内置涵盖全部 40+ 项顶层 `config.yaml` 配置的交互式配置中心（按 8 大分组浏览与全量模糊搜索），实时展示每项的效果说明、推荐设置与 `AICHAT_LG_*` 环境变量覆盖提醒；支持 `list`/`get`/`set`/`unset`（含 `mapping_tools` 与 `document_loaders` Map 项），内置 4 套推荐预设（`daily`、`coding`、`session`、`pipe`），并支持保存/管理自定义预设（`save-preset` / `delete-preset`，存放于 `presets/` 目录）。
 - **注释保留的原子 YAML 编辑器与全量命令行 CRUD**：供应商、模型、角色、会话、智能体、RAG、宏与工具全部支持命令行交互式增删改查；写入为原子操作且**完整保留 YAML 注释**，交互式删除均带二次确认；包含线上模型拉取与智能合并（`--update-models`、`--update-all-models`）、单模型元数据微调（`--update-model`）、向导式 RAG 管理（`--add-rag`、`--update-rag`、`--init-rag`）与智能体向导热重载（`--add-agent`、`--update-agent`）。
 - **内置免查文档指南与一键诊断（`--guide` / `--doctor`）**：提供中英文内置手册（`--guide [topic]`、`.guide`、`--config help [分组|键|all]`），以及一键诊断命令 `--doctor`（检查 `config.yaml` 语法与结构、`AICHAT_LG_*` 环境变量覆盖、外部依赖、工具目标可用性与声明解析错误、默认模型连通性）。
@@ -26,11 +32,12 @@
 
 ### 与上游 `sigoden/aichat` 核心差异一览
 
-| 维度 | 上游 `sigoden/aichat`（v0.30.0） | `aichat-lg`（v0.34.0） |
+| 维度 | 上游 `sigoden/aichat`（v0.30.0） | `aichat-lg`（v0.35.0） |
 | --- | --- | --- |
+| **结构化输出与语义退出码** | 仅自由文本输出；错误统一返回 `1` | `--json`、`--schema`（文件/内联/速记）、`--schema-retries`、本地 JSON Schema 校验、原生 `response_format` 自动降级、纯净 `stdout`/`stderr`、语义退出码（`0/1/2/3/4/5/130`） |
 | **工具声明与调度** | 依赖外部 `llm-functions` 仓库与 `argc`/`jq` 构建步骤在 `bin/` 生成 shim；仅支持 `functions.json` | 单一零构建 `functions/tools/` 工作区：支持 `@tool` / `/// aichat-tool` 脚本头实时解析 + Rust 原生声明式 CLI 直调（支持 `command`/`interpreter`/`cwd`/`stdin_param`/`.venv`）；同时向下兼容 `functions.json` 可选覆写与 `bin/` |
 | **工具调试与护栏** | 无命令行工具创建/测试/检查命令；同步执行、无超时控制与错误回灌 | `--add-tool`/`--update-tool`/`--inspect-tool`/`--dump-tools`/`--test-tool`/`--delete-tool` 及 REPL `.tools`；异步执行器内置 `tool_timeout`（默认 60s）、`max_tool_rounds`、`tool_error_feedback`、`tool_concurrency`（默认 1）与大输出截断保护 |
-| **Schema 保真度（MCP 就绪）** | 固定 8 字段 `JsonSchema`（未知字段被静默丢弃）；单文件 `Functions::init` | 无损 `JsonSchema`（`extra` + `raw_schema` 透传 `$ref`/`oneOf`/`format`/`additionalProperties`）+ 可插拔 `ToolSourceProvider` 多源合并架构 |
+| **无损工具 Schema** | 固定 8 字段 `JsonSchema`（未知字段被静默丢弃）；单文件 `Functions::init` | 无损 `JsonSchema`（`extra` + `raw_schema` 透传 `$ref`/`oneOf`/`format`/`additionalProperties`）+ 可插拔 `ToolSourceProvider` 多源合并架构 |
 | **配置与资源管理** | 需手改 YAML 配置文件；命令行仅提供 `--list-*` 查询 | `--config` 配置中心 + 预设系统 + 注释保留原子 YAML 编辑；供应商/模型/角色/会话/智能体/RAG/宏/工具全量命令行 CRUD |
 | **交互选择与补全** | 基础静态补全；参数值需手动输入准确名称 | 省略参数自动唤起内置带预览模糊选择器；5 大 Shell 渐进式多级 `<Tab>` 补全 |
 | **文档、诊断与双语** | 仅英文界面，依赖外部 Wiki | 内置中英文 `--guide` 与 `--config help`；`--doctor` 一键体检；全界面中英文双语（`--language en\|zh\|auto`） |
@@ -69,6 +76,8 @@ aichat-lg --language zh         # 本次运行切换界面语言（en、zh、aut
 aichat-lg                       # 启动 Chat-REPL 交互模式
 aichat-lg -e "找出大于 100MB 的文件"   # Shell 助手
 aichat-lg -f src/ Cargo.toml -- "审查这个 crate"
+git diff --staged | aichat-lg --schema 'type:str,breaking:bool,summary:str' | jq -e '.breaking == false'
+cat app.log | aichat-lg --json "提取报错摘要"
 ```
 
 所有选择型参数（`--model`、`--role`、`--session`、`--agent`、`--rag`、`--macro`、`--config`）在省略取值时都会进入交互式模糊选择器或配置菜单。
@@ -140,6 +149,41 @@ aichat-lg -f src/ Cargo.toml -- "审查这个 crate"
 | `--set-default-model [MODEL]` | 设置并保存默认对话模型 |
 | `--list-models` | 列出所有可用对话模型 |
 | `--sync-models` | 从远端 `models.yaml` 同步内置服务商模型元数据 |
+
+### 结构化输出与语义退出码（`--json` / `--schema`）
+
+将 `aichat-lg` 作为确定性管道算子直接接入 Shell、PowerShell 或 CI 流水线：
+
+```sh
+# 速记 Schema 直连 jq 门禁
+git diff --staged | aichat-lg --schema 'type:str,breaking:bool,summary:str' | jq -e '.breaking == false'
+
+# 支持可选字段（?）、枚举与数组速记
+cat issue.txt | aichat-lg --schema 'severity:str[low|mid|high],tags:str[],note?:str'
+
+# 使用本地 JSON Schema 文件或内联 JSON Schema，并调整重试次数
+cat payload.txt | aichat-lg --schema ./schema.json --schema-retries 3
+
+# 要求输出合法 JSON 对象/数组（后端拒收原生 response_format 时自动降级）
+cat app.log | aichat-lg --json "提取报错信息"
+```
+
+- **`--json`**：要求输出合法 JSON 对象或数组；与 `--schema`、`-e/--execute` 及 REPL 模式互斥。
+- **`--schema <PATH|INLINE_JSON|SHORTHAND>`**：按顺序解析：（1）现有可读文件路径，（2）以 `{` 开头的内联 JSON Schema，（3）速记语法 `field[?]:type`（复用 `@param` 类型：`str`、`int`、`num`、`bool`、`str[a|b]`、`T[]`）。遇到未强制校验的断言关键字（如 `format`、`if`/`then`/`else`）时向 `stderr` 输出一次去重警告。
+- **`--schema-retries <N>`**（默认 `2`）：本地校验失败时将精确错误原因回灌模型自纠；重试耗尽仍未通过时，`stdout` 保持**为空**并以退出码 `4` 退出。
+- **非流式与 `--dry-run` 口径**：`--json` / `--schema` 双层强制非流式，校验通过后一次性向 `stdout` 输出单行规范化 JSON（进度、告警、错误与工具回显一律走 `stderr`）。与 `--dry-run` 联用时跳过远端请求与本地校验，仅向 `stdout` 输出调试预览并 `exit=0`（仅限本地调试，不属于生产管道已校验 JSON 模式）。
+
+**语义化退出码：**
+
+| 退出码 | 语义 | 管道 / 脚本处理建议 |
+| :---: | --- | --- |
+| `0` | 成功（`--json`/`--schema` 正常模式下保证 `stdout` 为已校验单行 JSON；`--dry-run` 仅输出调试预览） | 直接进入下游 `jq` / PowerShell 流水线 |
+| `1` | 通用运行时错误（或 `--pick` 交互取消） | 中断并告警 |
+| `2` | CLI 参数非法、参数冲突或 Schema 定义无效 | 立即失败，不重试 |
+| `3` | 网络超时、429 限流或 5xx 瞬态错误 | 外部脚本可退避重试 |
+| `4` | 模型输出经重试后仍未通过 JSON / Schema 校验（`stdout` 为空） | 切换模型或人工复核 |
+| `5` | 工具执行失败/超时或 `max_tool_rounds` 耗尽 | 按业务策略降级 |
+| `130` | 用户中断（Ctrl+C / SIGINT；注：Windows 非交互控制台事件投递受操作系统限制） | 静默退出 |
 
 ### CMD 模式
 
@@ -391,7 +435,7 @@ aichat-lg --completions nu | save -f ~/.config/nushell/aichat-lg-completions.nu
 | 工具调用 | `--use-tools`/`--tools`、`--add-tool`、`--update-tool`、`--inspect-tool`、`--dump-tools`、`--test-tool`、`--delete-tool`、`--list-tools` |
 | RAG | `--rag`、`--add-rag`、`--update-rag`、`--init-rag`、`--rebuild-rag`、`--delete-rag`、`--list-rags` |
 | 宏 | `--macro`、`--add-macro`、`--update-macro`、`--delete-macro`、`--list-macros` |
-| 通用 | `--config [ARGS]`、`--guide [TOPIC]`、`--doctor`、`--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
+| 通用 | `--json`、`--schema <SPEC>`、`--schema-retries <N>`、`--config [ARGS]`、`--guide [TOPIC]`、`--doctor`、`--language`、`--set-language`、`--completions`、`--prompt`、`-f/--file`、`-e/--execute`、`-c/--code`、`-S/--no-stream`、`--dry-run`、`--info`、`--serve`、`-h/--help`、`-V/--version` |
 
 执行 `aichat-lg --help`（或 `aichat-lg --language zh --help`）查看分组后的本地化帮助，执行 `aichat-lg --guide` 查看内置速查手册，或执行 `aichat-lg --config help` 查看配置用法与推荐说明。
 
