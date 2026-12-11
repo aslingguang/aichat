@@ -1198,7 +1198,7 @@ async fn run_declarative_cli_async(
 
     let prompt = format!("Call {} {}", decl.name, json_arg);
     if *IS_STDOUT_TERMINAL {
-        println!("{}", dimmed_text(&prompt));
+        eprintln!("{}", dimmed_text(&prompt));
     }
 
     let effective_fallback_stdout = inv
@@ -1286,7 +1286,7 @@ pub async fn run_llm_function_async(
         prepare_function_process(&invocation, json_arg, &mut envs)?;
 
     if *IS_STDOUT_TERMINAL {
-        println!("{}", dimmed_text(&prompt));
+        eprintln!("{}", dimmed_text(&prompt));
     }
 
     let effective_fallback_stdout = output_mode.allows_stdout_fallback(fallback_stdout);
@@ -1444,7 +1444,7 @@ pub fn run_llm_function_sync(
         prepare_function_process(&invocation, json_arg, &mut envs)?;
 
     if *IS_STDOUT_TERMINAL {
-        println!("{}", dimmed_text(&prompt));
+        eprintln!("{}", dimmed_text(&prompt));
     }
     let exit_code = run_command(&cmd_name, &cmd_args, Some(envs))
         .map_err(|err| anyhow!("Unable to run {cmd_name}, {err}"))?;
