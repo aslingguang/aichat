@@ -86,6 +86,9 @@ _aichat_lg() {
 '--execute[Execute commands in natural language]' \
 '-c[Output code only]' \
 '--code[Output code only]' \
+'--json[Require valid JSON output (object or array)]' \
+'--schema[Require JSON matching a JSON Schema file, inline JSON, or shorthand]:SPEC:_files' \
+'--schema-retries[Max self-correction retries for --json / --schema]:N: ' \
 '-S[Turn off stream mode]' \
 '--no-stream[Turn off stream mode]' \
 '--dry-run[Display the message without sending it]' \

@@ -557,12 +557,12 @@ impl Rag {
         let mut index = 0;
         let total = recursive_urls.len() + urls.len() + protocol_paths.len() + local_paths.len();
         let handle_error = |error: anyhow::Error, has_error: &mut bool| {
-            println!("{}", warning_text(&format!("⚠️ {error}")));
+            eprintln!("{}", warning_text(&format!("⚠️ {error}")));
             *has_error = true;
         };
         for start_url in recursive_urls {
             index += 1;
-            println!("Load {start_url}** [{index}/{total}]");
+            eprintln!("Load {start_url}** [{index}/{total}]");
             match load_recursive_url(&loaders, &start_url).await {
                 Ok(v) => loaded_documents.extend(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -570,7 +570,7 @@ impl Rag {
         }
         for url in urls {
             index += 1;
-            println!("Load {url} [{index}/{total}]");
+            eprintln!("Load {url} [{index}/{total}]");
             match load_url(&loaders, &url).await {
                 Ok(v) => loaded_documents.push(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -578,7 +578,7 @@ impl Rag {
         }
         for protocol_path in protocol_paths {
             index += 1;
-            println!("Load {protocol_path} [{index}/{total}]");
+            eprintln!("Load {protocol_path} [{index}/{total}]");
             match load_protocol_path(&loaders, &protocol_path) {
                 Ok(v) => loaded_documents.extend(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -586,7 +586,7 @@ impl Rag {
         }
         for local_path in local_paths {
             index += 1;
-            println!("Load {local_path} [{index}/{total}]");
+            eprintln!("Load {local_path} [{index}/{total}]");
             match load_file(&loaders, &local_path).await {
                 Ok(v) => loaded_documents.push(v),
                 Err(err) => handle_error(err, &mut has_error),

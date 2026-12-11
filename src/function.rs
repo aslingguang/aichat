@@ -244,7 +244,7 @@ async fn execute_with_feedback(
             }
             let err_msg = format!("{err:#}");
             if *IS_STDOUT_TERMINAL {
-                println!(
+                eprintln!(
                     "{}",
                     warning_text(&format!("⚠ Tool '{}' failed: {err_msg}", call.name))
                 );

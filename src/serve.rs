@@ -446,6 +446,7 @@ impl Server {
             top_p,
             functions,
             stream,
+            response_format: None,
         };
 
         if stream {

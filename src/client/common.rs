@@ -5,6 +5,7 @@ use crate::{
     function::{eval_tool_calls, FunctionDeclaration, ToolCall, ToolResult},
     i18n::{localized_multiselect, localized_select, tr},
     render::render_stream,
+    schema::ResponseFormat,
     utils::*,
 };
 
@@ -51,7 +52,7 @@ fn get_cached_patch_regex(pattern: &str) -> Option<Regex> {
     compiled
 }
 
-fn is_transient_error(err: &anyhow::Error) -> bool {
+pub fn is_transient_error(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
     msg.contains("status: 429")
         || msg.contains("status: 500")
@@ -393,6 +394,7 @@ pub struct ChatCompletionsData {
     pub top_p: Option<f64>,
     pub functions: Option<Vec<FunctionDeclaration>>,
     pub stream: bool,
+    pub response_format: Option<ResponseFormat>,
 }
 
 #[derive(Debug, Clone, Default)]

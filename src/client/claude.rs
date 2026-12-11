@@ -172,9 +172,17 @@ pub fn claude_build_chat_completions_body(
         top_p,
         functions,
         stream,
+        response_format,
     } = data;
 
-    let system_message = extract_system_message(&mut messages);
+    let mut system_message = extract_system_message(&mut messages);
+    if let Some(rf) = response_format {
+        let instruction = rf.prompt_instruction();
+        system_message = match system_message {
+            Some(existing) if !existing.is_empty() => Some(format!("{existing}\n\n{instruction}")),
+            _ => Some(instruction),
+        };
+    }
 
     let mut network_image_urls = vec![];
 

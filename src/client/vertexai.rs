@@ -322,6 +322,7 @@ pub fn gemini_build_chat_completions_body(
         top_p,
         functions,
         stream: _,
+        response_format,
     } = data;
 
     let system_message = extract_system_message(&mut messages);
@@ -407,6 +408,13 @@ pub fn gemini_build_chat_completions_body(
     }
     if let Some(v) = top_p {
         body["generationConfig"]["topP"] = v.into();
+    }
+    if let Some(rf) = response_format {
+        body["generationConfig"]["responseMimeType"] = json!("application/json");
+        if let crate::schema::ResponseFormat::JsonSchema { schema, .. } = rf {
+            body["generationConfig"]["responseJsonSchema"] =
+                crate::schema::sanitize_schema_for_gemini(&schema);
+        }
     }
 
     if let Some(functions) = functions {
@@ -539,5 +547,44 @@ fn strip_model_version(name: &str) -> &str {
     match name.split_once('@') {
         Some((v, _)) => v,
         None => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gemini_build_body_includes_response_format() {
+        let model = Model::new("gemini", "gemini-2.5-flash");
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } },
+            "required": ["ok"]
+        });
+        let data = ChatCompletionsData {
+            messages: vec![Message::new(
+                MessageRole::User,
+                MessageContent::Text("hi".into()),
+            )],
+            temperature: None,
+            top_p: None,
+            functions: None,
+            stream: false,
+            response_format: Some(crate::schema::ResponseFormat::JsonSchema {
+                name: "response".into(),
+                schema,
+                strict: false,
+            }),
+        };
+        let body = gemini_build_chat_completions_body(data, &model).unwrap();
+        assert_eq!(
+            body["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+        let resp_schema = &body["generationConfig"]["responseJsonSchema"];
+        assert!(resp_schema.get("$schema").is_none());
+        assert_eq!(resp_schema["properties"]["ok"]["type"], "boolean");
     }
 }

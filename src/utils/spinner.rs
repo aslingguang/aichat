@@ -171,7 +171,16 @@ where
         spinner_ret?;
         task_ret
     } else {
-        task.await
+        tokio::select! {
+            ret = task => ret,
+            _ = tokio::signal::ctrl_c() => {
+                abort_signal.set_ctrlc();
+                bail!("Aborted!")
+            }
+            _ = wait_abort_signal(&abort_signal) => {
+                bail!("Aborted.")
+            }
+        }
     }
 }
 

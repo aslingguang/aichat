@@ -7,6 +7,7 @@ mod picker;
 mod rag;
 mod render;
 mod repl;
+mod schema;
 mod serve;
 mod tool_script;
 #[macro_use]
@@ -17,8 +18,8 @@ extern crate log;
 
 use crate::cli::Cli;
 use crate::client::{
-    call_chat_completions, call_chat_completions_streaming, list_client_names, list_models,
-    ModelType,
+    call_chat_completions, call_chat_completions_streaming, is_transient_error, list_client_names,
+    list_models, Message, MessageContent, MessageRole, ModelType,
 };
 use crate::config::{
     ensure_parent_exists, list_agents, load_env_file, macro_execute, Config, GlobalConfig, Input,
@@ -28,9 +29,10 @@ use crate::config::{
 use crate::i18n::{localized_confirm, resolve_lang_value, set_lang, tr};
 use crate::render::render_error;
 use crate::repl::Repl;
+use crate::schema::{parse_schema_spec, ResponseFormat};
 use crate::utils::*;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use inquire::Text;
 use parking_lot::RwLock;
 use simplelog::{format_description, ConfigBuilder, LevelFilter, SimpleLogger, WriteLogger};
@@ -100,37 +102,41 @@ impl Drop for ConsoleUtf8Guard {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     let _utf8_guard = ConsoleUtf8Guard::enter();
+    let abort_signal = create_abort_signal();
+    match run_cli(abort_signal.clone()).await {
+        Ok(()) => AppExitCode::Ok.into_process_exit_code(),
+        Err(err) => {
+            let (code, silent) = classify_error(&err, Some(&abort_signal), is_transient_error);
+            if !silent {
+                render_error(err);
+            }
+            code.into_process_exit_code()
+        }
+    }
+}
+
+async fn run_cli(abort_signal: AbortSignal) -> Result<()> {
     load_env_file()?;
     i18n::init_startup_lang();
     let cli = Cli::parse_localized();
     if let Some(ref lang) = cli.language {
-        match resolve_lang_value(lang) {
-            Ok(resolved) => set_lang(resolved),
-            Err(err) => {
-                render_error(err);
-                std::process::exit(1);
-            }
-        }
+        let resolved =
+            resolve_lang_value(lang).map_err(|err| coded_err(AppExitCode::InvalidInput, err))?;
+        set_lang(resolved);
     }
     if let Some(shell) = &cli.completions {
-        print_completions(shell)?;
+        print_completions(shell).map_err(|err| coded_err(AppExitCode::InvalidInput, err))?;
         return Ok(());
     }
     if let Some(topic) = &cli.guide {
-        if let Err(err) = crate::config::print_guide(topic.as_deref()) {
-            render_error(err);
-            std::process::exit(1);
-        }
+        crate::config::print_guide(topic.as_deref())?;
         return Ok(());
     }
     if cli.doctor {
-        let abort_signal = create_abort_signal();
-        if let Err(err) = crate::config::run_doctor(abort_signal).await {
-            render_error(err);
-            std::process::exit(1);
-        }
+        let _ctrlc_guard = spawn_ctrlc_listener(abort_signal.clone());
+        crate::config::run_doctor(abort_signal).await?;
         return Ok(());
     }
     if (!cli.complete.is_empty() || !cli.complete_list.is_empty())
@@ -146,10 +152,7 @@ async fn main() -> Result<()> {
             && !Config::config_file().exists()
         {
             let target = config_args.get(1).map(|s| s.as_str());
-            if let Err(err) = crate::config::print_config_help(&Config::default(), target) {
-                render_error(err);
-                std::process::exit(1);
-            }
+            crate::config::print_config_help(&Config::default(), target)?;
             return Ok(());
         }
     }
@@ -213,26 +216,28 @@ async fn main() -> Result<()> {
         WorkingMode::Cmd
     };
     setup_logger(working_mode.is_serve())?;
+    let _ctrlc_guard = if matches!(working_mode, WorkingMode::Cmd)
+        || (info_flag && !working_mode.is_serve())
+    {
+        Some(spawn_ctrlc_listener(abort_signal.clone()))
+    } else {
+        None
+    };
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Some(ref lang) = cli.language {
-        match resolve_lang_value(lang) {
-            Ok(resolved) => set_lang(resolved),
-            Err(err) => {
-                render_error(err);
-                std::process::exit(1);
-            }
-        }
+        let resolved =
+            resolve_lang_value(lang).map_err(|err| coded_err(AppExitCode::InvalidInput, err))?;
+        set_lang(resolved);
     }
-    if let Err(err) = run(config, cli, text).await {
-        render_error(err);
-        std::process::exit(1);
-    }
-    Ok(())
+    run(config, cli, text, abort_signal).await
 }
 
-async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result<()> {
-    let abort_signal = create_abort_signal();
-
+async fn run(
+    config: GlobalConfig,
+    mut cli: Cli,
+    text: Option<String>,
+    abort_signal: AbortSignal,
+) -> Result<()> {
     if !cli.complete.is_empty() || !cli.complete_list.is_empty() {
         let _ = config.write().ensure_functions_loaded_quiet();
         handle_cli_completion(&config.read(), &cli.complete, &cli.complete_list);
@@ -249,7 +254,7 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
             println!("{value}");
             return Ok(());
         }
-        std::process::exit(1);
+        return Err(silent_exit_err(AppExitCode::Runtime));
     }
 
     if cli.sync_models {
@@ -680,16 +685,40 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
         return Ok(());
     }
     if cli.execute && !is_repl {
+        if cli.json || cli.schema.is_some() {
+            return Err(coded_err(
+                AppExitCode::InvalidInput,
+                anyhow!(
+                    "{}",
+                    tr(
+                        "`--json` and `--schema` cannot be combined with `-e/--execute`.",
+                        "`--json` 与 `--schema` 不能与 `-e/--execute` 同时使用。"
+                    )
+                ),
+            ));
+        }
         let input = create_input(&config, text, &cli.file, abort_signal.clone()).await?;
         shell_execute(&config, &SHELL, input, abort_signal.clone()).await?;
         return Ok(());
     }
+    let response_format = resolve_response_format(&cli, is_repl)?;
     config.write().apply_prelude()?;
     match is_repl {
         false => {
             let mut input = create_input(&config, text, &cli.file, abort_signal.clone()).await?;
+            if response_format.is_some() {
+                input.set_response_format(response_format);
+            }
             input.use_embeddings(abort_signal.clone()).await?;
-            let res = start_directive(&config, input, cli.code, abort_signal, 0).await;
+            let res = start_directive(
+                &config,
+                input,
+                cli.code,
+                cli.schema_retries,
+                abort_signal,
+                0,
+            )
+            .await;
             let _ = config.write().exit_session();
             res
         }
@@ -708,18 +737,57 @@ async fn run(config: GlobalConfig, mut cli: Cli, text: Option<String>) -> Result
     }
 }
 
+fn resolve_response_format(cli: &Cli, is_repl: bool) -> Result<Option<ResponseFormat>> {
+    if cli.json && cli.schema.is_some() {
+        return Err(coded_err(
+            AppExitCode::InvalidInput,
+            anyhow!(
+                "{}",
+                tr(
+                    "`--json` and `--schema` are mutually exclusive; use `--schema` when providing a schema.",
+                    "`--json` 与 `--schema` 互斥；提供 Schema 时请仅使用 `--schema`。"
+                )
+            ),
+        ));
+    }
+    if (cli.json || cli.schema.is_some()) && is_repl {
+        return Err(coded_err(
+            AppExitCode::InvalidInput,
+            anyhow!(
+                "{}",
+                tr(
+                    "`--json` and `--schema` require command/pipe input and cannot be used in REPL mode.",
+                    "`--json` 与 `--schema` 仅支持命令行或管道模式，不能用于交互式 REPL。"
+                )
+            ),
+        ));
+    }
+    if let Some(spec) = &cli.schema {
+        Ok(Some(parse_schema_spec(spec)?))
+    } else if cli.json {
+        Ok(Some(ResponseFormat::JsonObject))
+    } else {
+        Ok(None)
+    }
+}
+
 #[async_recursion::async_recursion]
 async fn start_directive(
     config: &GlobalConfig,
-    input: Input,
+    mut input: Input,
     code_mode: bool,
+    schema_retries: usize,
     abort_signal: AbortSignal,
     tool_round: usize,
 ) -> Result<()> {
     let client = input.create_client()?;
-    let extract_code = !*IS_STDOUT_TERMINAL && code_mode;
+    let structured = input.response_format().cloned();
+    let is_structured = structured.is_some();
+    let extract_code = !is_structured && !*IS_STDOUT_TERMINAL && code_mode;
     config.write().before_chat_completion(&input)?;
-    let (output, tool_results) = if !input.stream() || extract_code {
+    let (output, tool_results) = if is_structured {
+        call_chat_completions(&input, false, false, client.as_ref(), abort_signal.clone()).await?
+    } else if !input.stream() || extract_code {
         call_chat_completions(
             &input,
             true,
@@ -731,14 +799,26 @@ async fn start_directive(
     } else {
         call_chat_completions_streaming(&input, client.as_ref(), abort_signal.clone()).await?
     };
-    config
-        .write()
-        .after_chat_completion(&input, &output, &tool_results)?;
 
     if !tool_results.is_empty() {
+        config
+            .write()
+            .after_chat_completion(&input, &output, &tool_results)?;
         let max_rounds = config.read().max_tool_rounds;
         if max_rounds > 0 && tool_round + 1 >= max_rounds {
-            println!(
+            if is_structured {
+                return Err(coded_err(
+                    AppExitCode::ToolFailed,
+                    anyhow!(
+                        "{}",
+                        tr(
+                            "Reached max_tool_rounds limit before producing structured output.",
+                            "在生成结构化输出前已达到最大工具调用轮数上限 (max_tool_rounds)。"
+                        )
+                    ),
+                ));
+            }
+            eprintln!(
                 "{}",
                 warning_text(&format!(
                     "⚠ {}",
@@ -750,15 +830,105 @@ async fn start_directive(
             );
             return Ok(());
         }
-        start_directive(
+        return start_directive(
             config,
             input.merge_tool_results(output, tool_results),
             code_mode,
+            schema_retries,
             abort_signal,
             tool_round + 1,
         )
-        .await?;
+        .await;
     }
+
+    if let Some(rf) = structured {
+        if config.read().dry_run {
+            config.read().print_markdown(&output)?;
+            config.write().after_chat_completion(&input, &output, &[])?;
+            return Ok(());
+        }
+        let mut current_output = output;
+        let mut attempt = 0usize;
+        loop {
+            match rf.validate_raw_output(&current_output) {
+                Ok(validated) => {
+                    let canonical = serde_json::to_string(&validated)?;
+                    println!("{canonical}");
+                    config
+                        .write()
+                        .after_chat_completion(&input, &canonical, &[])?;
+                    return Ok(());
+                }
+                Err(errors) => {
+                    if attempt < schema_retries {
+                        attempt += 1;
+                        eprintln!(
+                            "{}",
+                            warning_text(&format!(
+                                "⚠ {} ({attempt}/{schema_retries}): {}",
+                                tr(
+                                    "Structured output validation failed, retrying",
+                                    "结构化输出校验失败，正在重试"
+                                ),
+                                errors.join("; ")
+                            ))
+                        );
+                        input.push_extra_messages(vec![
+                            Message::new(
+                                MessageRole::Assistant,
+                                MessageContent::Text(current_output),
+                            ),
+                            Message::new(
+                                MessageRole::User,
+                                MessageContent::Text(rf.retry_instruction(&errors)),
+                            ),
+                        ]);
+                        let (next_output, next_tools) = call_chat_completions(
+                            &input,
+                            false,
+                            false,
+                            client.as_ref(),
+                            abort_signal.clone(),
+                        )
+                        .await?;
+                        if !next_tools.is_empty() {
+                            config.write().after_chat_completion(
+                                &input,
+                                &next_output,
+                                &next_tools,
+                            )?;
+                            return start_directive(
+                                config,
+                                input.merge_tool_results(next_output, next_tools),
+                                code_mode,
+                                schema_retries,
+                                abort_signal,
+                                tool_round + 1,
+                            )
+                            .await;
+                        }
+                        current_output = next_output;
+                    } else {
+                        return Err(coded_err(
+                            AppExitCode::SchemaValidation,
+                            anyhow!(
+                                "{}: {}",
+                                tr(
+                                    "Structured output failed validation after retries",
+                                    "结构化输出在重试耗尽后仍未通过校验"
+                                ),
+                                errors.join("; ")
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    config
+        .write()
+        .after_chat_completion(&input, &output, &tool_results)?;
 
     Ok(())
 }

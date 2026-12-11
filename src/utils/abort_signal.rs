@@ -87,3 +87,23 @@ pub fn poll_abort_signal(abort_signal: &AbortSignal) -> Result<bool> {
     }
     Ok(false)
 }
+
+/// Guard that cancels the background OS `SIGINT` / Ctrl+C listener on drop.
+pub struct CtrlcListenerGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for CtrlcListenerGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Spawn a background `tokio::signal::ctrl_c()` listener that sets `abort_signal`
+/// even in non-TTY / piped environments where crossterm keyboard polling is inactive.
+pub fn spawn_ctrlc_listener(abort_signal: AbortSignal) -> CtrlcListenerGuard {
+    let handle = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            abort_signal.set_ctrlc();
+        }
+    });
+    CtrlcListenerGuard(handle)
+}

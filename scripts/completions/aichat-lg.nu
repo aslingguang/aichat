@@ -144,6 +144,9 @@ module completions {
     --file(-f): string                                           # Include files, directories, or URLs
     --execute(-e)                                                # Execute commands in natural language
     --code(-c)                                                   # Output code only
+    --json                                                       # Require valid JSON output (object or array)
+    --schema: string                                             # Require JSON matching a JSON Schema file, inline JSON, or shorthand
+    --schema-retries: int                                        # Max self-correction retries for --json / --schema
     --no-stream(-S)                                              # Turn off stream mode
     --dry-run                                                    # Display the message without sending it
     --info                                                       # Display information

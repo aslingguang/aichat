@@ -247,6 +247,7 @@ pub fn openai_build_chat_completions_body(data: ChatCompletionsData, model: &Mod
         top_p,
         functions,
         stream,
+        response_format,
     } = data;
 
     let messages_len = messages.len();
@@ -368,6 +369,23 @@ pub fn openai_build_chat_completions_body(data: ChatCompletionsData, model: &Mod
             })
             .collect();
     }
+    if let Some(rf) = response_format {
+        body["response_format"] = match rf {
+            crate::schema::ResponseFormat::JsonObject => json!({ "type": "json_object" }),
+            crate::schema::ResponseFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            } => json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": name,
+                    "strict": strict,
+                    "schema": schema,
+                }
+            }),
+        };
+    }
     body
 }
 
@@ -481,6 +499,7 @@ mod tests {
             top_p: None,
             functions: None,
             stream: true,
+            response_format: None,
         };
         let body = openai_build_chat_completions_body(data, &model);
         let assistant_msg = &body["messages"][1];
@@ -488,5 +507,47 @@ mod tests {
         assert!(assistant_msg.get("content").is_some());
         assert!(assistant_msg["content"].is_null());
         assert_eq!(assistant_msg["tool_calls"][0]["id"], "call_1");
+    }
+
+    #[test]
+    fn test_openai_build_body_includes_response_format() {
+        let model = Model::new("openai", "gpt-4o-mini");
+        let data_json = ChatCompletionsData {
+            messages: vec![Message::new(
+                MessageRole::User,
+                MessageContent::Text("hi".into()),
+            )],
+            temperature: None,
+            top_p: None,
+            functions: None,
+            stream: false,
+            response_format: Some(crate::schema::ResponseFormat::JsonObject),
+        };
+        let body_json = openai_build_chat_completions_body(data_json, &model);
+        assert_eq!(body_json["response_format"], json!({"type": "json_object"}));
+        assert!(body_json.get("stream").is_none());
+
+        let rf = crate::schema::parse_schema_spec("ok:bool, count:int").unwrap();
+        let data_schema = ChatCompletionsData {
+            messages: vec![Message::new(
+                MessageRole::User,
+                MessageContent::Text("hi".into()),
+            )],
+            temperature: None,
+            top_p: None,
+            functions: None,
+            stream: false,
+            response_format: Some(rf),
+        };
+        let body_schema = openai_build_chat_completions_body(data_schema, &model);
+        assert_eq!(body_schema["response_format"]["type"], "json_schema");
+        assert_eq!(
+            body_schema["response_format"]["json_schema"]["strict"],
+            json!(true)
+        );
+        assert_eq!(
+            body_schema["response_format"]["json_schema"]["schema"]["properties"]["ok"]["type"],
+            "boolean"
+        );
     }
 }

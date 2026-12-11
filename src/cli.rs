@@ -218,6 +218,15 @@ pub struct Cli {
     /// Output code only
     #[clap(short = 'c', long)]
     pub code: bool,
+    /// Require valid JSON output (object or array)
+    #[clap(long)]
+    pub json: bool,
+    /// Require JSON output matching a JSON Schema file, inline JSON, or shorthand (`a:str, b:bool`)
+    #[clap(long, value_name = "SPEC")]
+    pub schema: Option<String>,
+    /// Maximum local validation retries for --json / --schema (default: 2)
+    #[clap(long, value_name = "N", default_value_t = 2)]
+    pub schema_retries: usize,
     /// Turn off stream mode
     #[clap(short = 'S', long)]
     pub no_stream: bool,
@@ -672,6 +681,24 @@ impl Cli {
                 "仅输出代码块内容",
             ),
             (
+                "json",
+                general_h,
+                "Require valid JSON output (object or array); forces non-streaming stdout",
+                "强制输出合法 JSON（对象或数组），自动关闭流式并保证 stdout 纯净",
+            ),
+            (
+                "schema",
+                general_h,
+                "Require JSON matching a JSON Schema file, inline JSON, or shorthand (`a:str, b:bool`)",
+                "按 JSON Schema 文件、内联 JSON 或速记语法（如 `a:str, b:bool`）约束并校验输出",
+            ),
+            (
+                "schema_retries",
+                general_h,
+                "Max self-correction retries when --json / --schema validation fails (default: 2)",
+                "--json / --schema 本地校验失败时的最大自纠重试次数（默认 2）",
+            ),
+            (
                 "no_stream",
                 general_h,
                 "Turn off stream mode",
@@ -877,6 +904,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(comp_cli.complete, vec!["", "--config", "help"]);
+
+        let schema_cli = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from([
+                    "aichat-lg",
+                    "--schema",
+                    "ok:bool, summary:str",
+                    "--schema-retries",
+                    "3",
+                    "check diff",
+                ])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(schema_cli.schema.as_deref(), Some("ok:bool, summary:str"));
+        assert_eq!(schema_cli.schema_retries, 3);
+        assert!(!schema_cli.json);
+
+        let json_cli = Cli::from_arg_matches(
+            &Cli::localized_command()
+                .try_get_matches_from(["aichat-lg", "--json", "hello"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(json_cli.json);
+        assert_eq!(json_cli.schema_retries, 2);
 
         set_lang(prev);
     }

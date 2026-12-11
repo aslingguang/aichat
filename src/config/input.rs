@@ -5,6 +5,7 @@ use crate::client::{
     MessageContentPart, MessageContentToolCalls, MessageRole, Model,
 };
 use crate::function::ToolResult;
+use crate::schema::ResponseFormat;
 use crate::utils::{base64_encode, is_loader_protocol, sha256, AbortSignal};
 
 use anyhow::{bail, Context, Result};
@@ -31,6 +32,8 @@ pub struct Input {
     rag_name: Option<String>,
     with_session: bool,
     with_agent: bool,
+    response_format: Option<ResponseFormat>,
+    extra_messages: Vec<Message>,
 }
 
 impl Input {
@@ -51,6 +54,8 @@ impl Input {
             rag_name: None,
             with_session,
             with_agent,
+            response_format: None,
+            extra_messages: Vec::new(),
         }
     }
 
@@ -118,6 +123,8 @@ impl Input {
             rag_name: None,
             with_session,
             with_agent,
+            response_format: None,
+            extra_messages: Vec::new(),
         })
     }
 
@@ -164,7 +171,21 @@ impl Input {
     }
 
     pub fn stream(&self) -> bool {
-        self.config.read().stream && !self.role().model().no_stream()
+        self.response_format.is_none()
+            && self.config.read().stream
+            && !self.role().model().no_stream()
+    }
+
+    pub fn response_format(&self) -> Option<&ResponseFormat> {
+        self.response_format.as_ref()
+    }
+
+    pub fn set_response_format(&mut self, response_format: Option<ResponseFormat>) {
+        self.response_format = response_format;
+    }
+
+    pub fn push_extra_messages(&mut self, messages: Vec<Message>) {
+        self.extra_messages.extend(messages);
     }
 
     pub fn continue_output(&self) -> Option<&str> {
@@ -236,16 +257,36 @@ impl Input {
         stream: bool,
     ) -> Result<ChatCompletionsData> {
         let mut messages = self.build_messages()?;
-        patch_messages(&mut messages, model);
-        model.guard_max_input_tokens(&messages)?;
         let (temperature, top_p) = (self.role().temperature(), self.role().top_p());
         let functions = self.config.read().select_functions(self.role());
+
+        // Double-layer guard: structured output MUST run non-streaming so stdout
+        // only receives validated JSON. When tools are enabled, defer native
+        // `response_format` (some providers reject `tools` + `response_format`
+        // together) and append an explicit JSON instruction to the system prompt.
+        let effective_stream = if self.response_format.is_some() {
+            false
+        } else {
+            stream
+        };
+        let response_format = match (&self.response_format, &functions) {
+            (Some(rf), Some(_)) => {
+                append_system_instruction(&mut messages, &rf.prompt_instruction());
+                None
+            }
+            (Some(rf), None) => Some(rf.clone()),
+            (None, _) => None,
+        };
+
+        patch_messages(&mut messages, model);
+        model.guard_max_input_tokens(&messages)?;
         Ok(ChatCompletionsData {
             messages,
             temperature,
             top_p,
             functions,
-            stream,
+            stream: effective_stream,
+            response_format,
         })
     }
 
@@ -260,6 +301,9 @@ impl Input {
                 MessageRole::Assistant,
                 MessageContent::ToolCalls(tool_calls.clone()),
             ))
+        }
+        if !self.extra_messages.is_empty() {
+            messages.extend(self.extra_messages.iter().cloned());
         }
         Ok(messages)
     }
@@ -537,4 +581,57 @@ fn read_media_to_data_url(image_path: &str) -> Result<String> {
     let data_url = format!("data:{mime_type};base64,{encoded_image}");
 
     Ok(data_url)
+}
+
+fn append_system_instruction(messages: &mut Vec<Message>, instruction: &str) {
+    if let Some(first) = messages.first_mut() {
+        if first.role.is_system() {
+            if let MessageContent::Text(ref mut text) = first.content {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(instruction);
+                return;
+            }
+        }
+    }
+    messages.insert(
+        0,
+        Message::new(
+            MessageRole::System,
+            MessageContent::Text(instruction.to_string()),
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::parse_schema_spec;
+    use parking_lot::RwLock;
+    use std::sync::Arc;
+
+    #[test]
+    fn test_prepare_completion_data_forces_non_streaming_for_response_format() {
+        let model = Model::new("openai", "gpt-4o-mini");
+        let cfg = Config {
+            stream: true,
+            model: model.clone(),
+            ..Default::default()
+        };
+        let global = Arc::new(RwLock::new(cfg));
+
+        let mut input = Input::from_str(&global, "hello", None);
+        assert!(input.stream());
+
+        let rf = parse_schema_spec("ok:bool, summary:str").unwrap();
+        input.set_response_format(Some(rf.clone()));
+        assert!(!input.stream());
+
+        // Even if a caller mistakenly passes `stream = true`, `prepare_completion_data`
+        // must override `stream` to `false`.
+        let data = input.prepare_completion_data(&model, true).unwrap();
+        assert!(!data.stream);
+        assert_eq!(data.response_format, Some(rf));
+    }
 }
