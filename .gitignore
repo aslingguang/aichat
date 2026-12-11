@@ -2,6 +2,7 @@
 /tmp
 /.env
 *.log
+docs/
 .workbuddy/
 .vscode/
 .codex/
