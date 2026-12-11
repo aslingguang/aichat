@@ -1722,6 +1722,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_tool_error_feedback_false_maps_to_exit_code_5_with_negative_controls() {
+        let cfg = Arc::new(RwLock::new(Config::default()));
+        let call = ToolCall::new("demo_tool".into(), json!({}), Some("call_1".into()));
+
+        // Positive case: `tool_error_feedback = false` propagates an error mapped to exit code 5.
+        let ctx_strict = ToolExecContext {
+            config: cfg.clone(),
+            timeout_secs: 5,
+            fallback_stdout: false,
+            error_feedback: false,
+            inherit_stdin: false,
+            abort_signal: create_abort_signal(),
+        };
+        let strict_err = execute_with_feedback(&FailingExecutor, &call, &ctx_strict)
+            .await
+            .unwrap_err();
+        let (strict_code, silent) =
+            classify_error(&strict_err, None, crate::client::is_transient_error);
+        assert_eq!(strict_code, AppExitCode::ToolFailed);
+        assert_eq!(strict_code.as_u8(), 5);
+        assert!(!silent);
+
+        // Negative control 1: `tool_error_feedback = true` returns JSON error payload instead of exit code 5.
+        let ctx_feedback = ToolExecContext {
+            error_feedback: true,
+            ..ctx_strict.clone()
+        };
+        let feedback_res = execute_with_feedback(&FailingExecutor, &call, &ctx_feedback).await;
+        assert!(
+            feedback_res.is_ok(),
+            "error_feedback=true must not fail with exit code 5"
+        );
+        assert!(feedback_res.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("permission denied"));
+
+        // Negative control 2: when aborted (Ctrl+C), exit code 130 takes precedence over exit code 5.
+        let aborted_signal = create_abort_signal();
+        aborted_signal.set_ctrlc();
+        let ctx_aborted = ToolExecContext {
+            abort_signal: aborted_signal.clone(),
+            ..ctx_strict
+        };
+        let aborted_err = execute_with_feedback(&FailingExecutor, &call, &ctx_aborted)
+            .await
+            .unwrap_err();
+        let (aborted_code, _) = classify_error(
+            &aborted_err,
+            Some(&aborted_signal),
+            crate::client::is_transient_error,
+        );
+        assert_eq!(aborted_code, AppExitCode::Interrupted);
+        assert_eq!(aborted_code.as_u8(), 130);
+    }
+
+    #[tokio::test]
     async fn test_run_llm_function_passes_utf8_json_via_llm_args() {
         let _lock = TEST_FUNCTIONS_DIR_LOCK.lock().await;
         let tmp_dir =

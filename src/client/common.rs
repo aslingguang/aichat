@@ -72,6 +72,12 @@ pub fn is_transient_error(err: &anyhow::Error) -> bool {
 /// Detect provider rejections caused by unsupported native `response_format`
 /// (e.g. LM Studio returning `'response_format.type' must be 'json_schema' or 'text'`
 /// when `json_object` is sent, or backends rejecting `json_schema` / `responseJsonSchema`).
+///
+/// Known boundary (R-2): requires both a `response_format`-related field token and one of
+/// the explicit rejection phrases below to avoid misclassifying transient errors. If a niche
+/// self-hosted proxy rejects `response_format` without matching any rejection phrase, auto-
+/// fallback will not trigger and the error is surfaced directly. When fallback does trigger,
+/// `fallback_without_native_rf` caps the overhead to at most 1 extra request (bounded).
 pub fn is_response_format_unsupported_error(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
     let mentions_rf = msg.contains("response_format")

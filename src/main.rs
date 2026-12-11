@@ -829,6 +829,10 @@ async fn start_directive(
             );
             return Ok(());
         }
+        // Bounded recursion note (R-6): normal tool rounds forward `schema_retries` unchanged,
+        // so the worst-case request count across tool + schema retries is bounded by
+        // `max_tool_rounds * (1 + schema_retries)` (finite, non-infinite). Tool calls triggered
+        // inside a schema retry round instead decrement the shared remaining retry budget.
         return start_directive(
             config,
             input.merge_tool_results(output, tool_results),
