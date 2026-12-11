@@ -2203,10 +2203,7 @@ fn print_guide_tools() {
     );
     println!(
         "\n{}",
-        tr(
-            "1. Standard Workflow:",
-            "1. 标准配置与使用流程："
-        )
+        tr("1. Standard Workflow:", "1. 标准配置与使用流程：")
     );
     println!(
         "  Step 1) aichat-lg --add-tool [NAME]                   # {}",

@@ -15,9 +15,8 @@ use std::{
 pub const SCRIPT_HEADER_MAX_BYTES: usize = 8 * 1024;
 
 /// Script extensions auto-discovered under `functions/tools/` when carrying `@tool` or `/// aichat-tool`.
-pub const DISCOVERABLE_SCRIPT_EXTS: &[&str] = &[
-    ".py", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".cmd", ".bat",
-];
+pub const DISCOVERABLE_SCRIPT_EXTS: &[&str] =
+    &[".py", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".cmd", ".bat"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolLoadWarning {
@@ -40,7 +39,7 @@ pub enum ScriptParseOutcome {
     /// File does not carry an explicit `@tool` or `/// aichat-tool` opt-in marker; skip silently.
     NotATool,
     /// Successfully parsed into a `FunctionDeclaration`.
-    Parsed(FunctionDeclaration),
+    Parsed(Box<FunctionDeclaration>),
     /// Opt-in marker was present, but metadata had a syntax/schema error.
     Invalid(ToolLoadWarning),
 }
@@ -156,7 +155,11 @@ fn is_skippable_preamble(line: &str, ext: &str) -> bool {
     }
     if matches!(ext, "cmd" | "bat") {
         let lower = trimmed.to_ascii_lowercase();
-        if lower == "@echo off" || lower == "echo off" || lower.starts_with("setlocal") || lower.starts_with("chcp ") {
+        if lower == "@echo off"
+            || lower == "echo off"
+            || lower.starts_with("setlocal")
+            || lower.starts_with("chcp ")
+        {
             return true;
         }
     }
@@ -205,7 +208,8 @@ fn try_parse_yaml_block(
         return Some(ScriptParseOutcome::Invalid(ToolLoadWarning {
             path: path.to_path_buf(),
             line: Some(start),
-            message: "Unclosed `/// aichat-tool` block (missing closing `///` within header)".into(),
+            message: "Unclosed `/// aichat-tool` block (missing closing `///` within header)"
+                .into(),
         }));
     }
 
@@ -222,7 +226,7 @@ fn try_parse_yaml_block(
     };
 
     match build_decl_from_yaml_value(raw_val, path, default_name) {
-        Ok(decl) => Some(ScriptParseOutcome::Parsed(decl)),
+        Ok(decl) => Some(ScriptParseOutcome::Parsed(Box::new(decl))),
         Err(err) => Some(ScriptParseOutcome::Invalid(ToolLoadWarning {
             path: path.to_path_buf(),
             line: Some(start),
@@ -300,8 +304,8 @@ fn parse_yaml_parameters(val: &Value) -> Result<JsonSchema> {
             .map(|t| t == "object")
             .unwrap_or(true)
     {
-        let mut schema: JsonSchema = serde_json::from_value(val.clone())
-            .context("Invalid JSON Schema in `parameters`")?;
+        let mut schema: JsonSchema =
+            serde_json::from_value(val.clone()).context("Invalid JSON Schema in `parameters`")?;
         if schema.type_value.is_none() {
             schema.type_value = Some("object".into());
         }
@@ -328,10 +332,7 @@ fn parse_yaml_parameters(val: &Value) -> Result<JsonSchema> {
                 );
             }
             Value::Object(map) => {
-                let raw_type = map
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("string");
+                let raw_type = map.get("type").and_then(|v| v.as_str()).unwrap_or("string");
                 let mut schema = parse_type_spec_to_schema(raw_type)?;
                 if let Some(desc) = map.get("description").and_then(|v| v.as_str()) {
                     schema.description = Some(desc.to_string());
@@ -355,7 +356,9 @@ fn parse_yaml_parameters(val: &Value) -> Result<JsonSchema> {
                 }
                 if let Some(items_val) = map.get("items") {
                     let item_schema: JsonSchema = serde_json::from_value(items_val.clone())
-                        .with_context(|| format!("Invalid `items` schema for parameter '{pname}'"))?;
+                        .with_context(|| {
+                            format!("Invalid `items` schema for parameter '{pname}'")
+                        })?;
                     schema.items = Some(Box::new(item_schema));
                 }
                 if map
@@ -508,7 +511,7 @@ fn try_parse_line_tags(
         });
     }
 
-    ScriptParseOutcome::Parsed(FunctionDeclaration {
+    ScriptParseOutcome::Parsed(Box::new(FunctionDeclaration {
         name,
         description,
         parameters: JsonSchema {
@@ -527,7 +530,7 @@ fn try_parse_line_tags(
             path: path.to_path_buf(),
         },
         output_mode,
-    })
+    }))
 }
 
 fn strip_tag<'a>(trimmed: &'a str, tag: &str) -> Option<&'a str> {
@@ -1171,15 +1174,20 @@ pub fn build_declarative_cli_invocation(
         }
     }
 
-    let cwd = meta.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|raw_cwd| {
-        let p = PathBuf::from(raw_cwd);
-        if p.is_relative() {
-            if let Some(dir) = base_dir {
-                return dir.join(p);
+    let cwd = meta
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw_cwd| {
+            let p = PathBuf::from(raw_cwd);
+            if p.is_relative() {
+                if let Some(dir) = base_dir {
+                    return dir.join(p);
+                }
             }
-        }
-        p
-    });
+            p
+        });
 
     let extra_envs: HashMap<String, String> = meta
         .env
@@ -1288,8 +1296,7 @@ print("hello")
 git log -n 10
 "#;
         let path = PathBuf::from("functions/tools/git_log.sh");
-        let ScriptParseOutcome::Parsed(decl) =
-            parse_script_header(script, &path, "git_log", "sh")
+        let ScriptParseOutcome::Parsed(decl) = parse_script_header(script, &path, "git_log", "sh")
         else {
             panic!("expected Parsed");
         };
@@ -1301,7 +1308,11 @@ git log -n 10
         assert_eq!(props["limit"].default, Some(json!(10)));
         assert_eq!(
             props["format"].enum_value.as_ref().unwrap(),
-            &vec!["oneline".to_string(), "short".to_string(), "full".to_string()]
+            &vec![
+                "oneline".to_string(),
+                "short".to_string(),
+                "full".to_string()
+            ]
         );
         assert_eq!(
             decl.parameters.required.as_ref().unwrap(),

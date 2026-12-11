@@ -1,10 +1,11 @@
+use crate::i18n::tr;
 use crate::tool_script::parse_type_spec_to_schema;
-use crate::utils::{coded_err, strip_think_tag, AppExitCode};
+use crate::utils::{coded_err, strip_think_tag, warning_text, AppExitCode};
 
 use anyhow::{anyhow, bail, Result};
 use fancy_regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -95,7 +96,100 @@ impl ResponseFormat {
 /// 3. Shorthand field list reusing `tool_script::parse_type_spec_to_schema()`
 ///    (e.g. `type:str, breaking:bool, severity:str[low|mid|high], files:str[], note?:str`).
 pub fn parse_schema_spec(raw: &str) -> Result<ResponseFormat> {
-    parse_schema_spec_inner(raw).map_err(|err| coded_err(AppExitCode::InvalidInput, err))
+    let rf =
+        parse_schema_spec_inner(raw).map_err(|err| coded_err(AppExitCode::InvalidInput, err))?;
+    if let ResponseFormat::JsonSchema { ref schema, .. } = rf {
+        let unsupported = collect_unsupported_keywords(schema);
+        if !unsupported.is_empty() {
+            eprintln!(
+                "{}",
+                warning_text(&format!(
+                    "⚠ {}: {}",
+                    tr(
+                        "Local JSON Schema validator does not enforce the following keywords (ignored)",
+                        "本地 JSON Schema 校验器暂未强制校验以下关键字（已忽略）"
+                    ),
+                    unsupported.join(", ")
+                ))
+            );
+        }
+    }
+    Ok(rf)
+}
+
+/// Known JSON Schema assertion/applicator keywords not enforced by the lightweight local validator.
+/// Standard annotation/metadata keywords (`title`, `description`, `default`, `examples`, `$schema`,
+/// `$defs`, `definitions`, `$id`, `$comment`, `readOnly`, `writeOnly`, `deprecated`) are silently ignored.
+const UNSUPPORTED_ASSERTION_KEYWORDS: &[&str] = &[
+    "format",
+    "patternProperties",
+    "dependentRequired",
+    "dependentSchemas",
+    "dependencies",
+    "if",
+    "then",
+    "else",
+    "propertyNames",
+    "contains",
+    "minContains",
+    "maxContains",
+    "prefixItems",
+    "additionalItems",
+    "multipleOf",
+    "minProperties",
+    "maxProperties",
+    "contentEncoding",
+    "contentMediaType",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+];
+
+/// Collect deduplicated unsupported assertion keywords (and non-local `$ref`s) in a schema tree.
+pub fn collect_unsupported_keywords(schema: &Value) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    collect_unsupported_inner(schema, 0, &mut found);
+    found.into_iter().collect()
+}
+
+fn collect_unsupported_inner(node: &Value, depth: usize, found: &mut BTreeSet<String>) {
+    if depth > MAX_VALIDATION_DEPTH {
+        return;
+    }
+    let Some(obj) = node.as_object() else {
+        return;
+    };
+    for (k, v) in obj {
+        if UNSUPPORTED_ASSERTION_KEYWORDS.contains(&k.as_str()) {
+            found.insert(k.clone());
+        }
+        if k == "$ref" {
+            if let Some(ref_str) = v.as_str() {
+                if !ref_str.starts_with('#') {
+                    found.insert(format!("$ref({ref_str})"));
+                }
+            }
+        }
+        match k.as_str() {
+            "properties" | "$defs" | "definitions" | "patternProperties" => {
+                if let Some(map) = v.as_object() {
+                    for sub in map.values() {
+                        collect_unsupported_inner(sub, depth + 1, found);
+                    }
+                }
+            }
+            "items" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" => {
+                collect_unsupported_inner(v, depth + 1, found);
+            }
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                if let Some(arr) = v.as_array() {
+                    for sub in arr {
+                        collect_unsupported_inner(sub, depth + 1, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn parse_schema_spec_inner(raw: &str) -> Result<ResponseFormat> {
@@ -929,5 +1023,50 @@ mod tests {
         assert!(ResponseFormat::JsonObject
             .validate_raw_output("\"just a string\"")
             .is_err());
+    }
+
+    #[test]
+    fn test_collect_unsupported_keywords_ignores_annotations_and_flags_assertions() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "User",
+            "description": "Annotation only",
+            "type": "object",
+            "properties": {
+                "email": { "type": "string", "format": "email" },
+                "ext": { "$ref": "https://example.com/common.json" },
+                "local": { "$ref": "#/$defs/name" }
+            },
+            "if": { "required": ["email"] },
+            "then": { "minProperties": 1 },
+            "$defs": {
+                "name": { "type": "string" }
+            }
+        });
+        let unsupported = collect_unsupported_keywords(&schema);
+        assert!(unsupported.contains(&"format".to_string()));
+        assert!(unsupported.contains(&"if".to_string()));
+        assert!(unsupported.contains(&"then".to_string()));
+        assert!(unsupported.contains(&"minProperties".to_string()));
+        assert!(unsupported.contains(&"$ref(https://example.com/common.json)".to_string()));
+        assert!(!unsupported.contains(&"title".to_string()));
+        assert!(!unsupported.contains(&"description".to_string()));
+        assert!(!unsupported.contains(&"$schema".to_string()));
+    }
+
+    #[test]
+    fn test_is_response_format_unsupported_error_detects_lm_studio_and_others() {
+        use crate::client::is_response_format_unsupported_error;
+        let lm_studio = anyhow!("'response_format.type' must be 'json_schema' or 'text'");
+        assert!(is_response_format_unsupported_error(&lm_studio));
+
+        let gemini_err = anyhow!("Unknown name \"responseJsonSchema\" at 'generation_config'");
+        assert!(is_response_format_unsupported_error(&gemini_err));
+
+        let json_schema_err = anyhow!("json_schema is not supported by this model");
+        assert!(is_response_format_unsupported_error(&json_schema_err));
+
+        let unrelated = anyhow!("HTTP status: 429 too many requests");
+        assert!(!is_response_format_unsupported_error(&unrelated));
     }
 }

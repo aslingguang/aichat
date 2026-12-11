@@ -551,7 +551,10 @@ pub async fn run_doctor(abort_signal: AbortSignal) -> Result<()> {
     for w in warnings {
         stats.error(&format!(
             "{}: {w}",
-            tr("Tool declaration / script header parse error", "工具声明或脚本头部注解解析失败")
+            tr(
+                "Tool declaration / script header parse error",
+                "工具声明或脚本头部注解解析失败"
+            )
         ));
     }
     if decls.is_empty() {

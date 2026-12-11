@@ -69,6 +69,22 @@ pub fn is_transient_error(err: &anyhow::Error) -> bool {
         || msg.contains("temporarily unavailable")
 }
 
+/// Detect provider rejections caused by unsupported native `response_format`
+/// (e.g. LM Studio returning `'response_format.type' must be 'json_schema' or 'text'`
+/// when `json_object` is sent, or backends rejecting `json_schema` / `responseJsonSchema`).
+pub fn is_response_format_unsupported_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("response_format")
+        || msg.contains("response_json_schema")
+        || msg.contains("responsejsonschema")
+        || ((msg.contains("json_object") || msg.contains("json_schema"))
+            && (msg.contains("not support")
+                || msg.contains("unsupported")
+                || msg.contains("must be")
+                || msg.contains("invalid")
+                || msg.contains("unknown")))
+}
+
 fn parse_retry_after_secs(err: &anyhow::Error) -> Option<u64> {
     let msg = format!("{err:#}").to_ascii_lowercase();
     let (_, rest) = msg.split_once("retry-after:")?;
@@ -124,10 +140,30 @@ pub trait Client: Sync + Send {
         let client = self.build_client()?;
         let retry_limit = self.global_config().read().retry_limit;
         let mut attempt = 0u32;
+        let mut fallback_without_native_rf = false;
         loop {
-            let data = input.prepare_completion_data(self.model(), false)?;
+            let mut data = input.prepare_completion_data(self.model(), false)?;
+            let had_native_rf = data.response_format.is_some();
+            if fallback_without_native_rf {
+                if let Some(rf) = data.response_format.take() {
+                    crate::config::append_system_instruction(
+                        &mut data.messages,
+                        &rf.prompt_instruction(),
+                    );
+                }
+            }
             match self.chat_completions_inner(&client, data).await {
                 Ok(out) => return Ok(out),
+                Err(err)
+                    if had_native_rf
+                        && !fallback_without_native_rf
+                        && is_response_format_unsupported_error(&err) =>
+                {
+                    warn!(
+                        "Provider rejected native response_format ({err:#}); falling back to prompt-guided JSON + local validation"
+                    );
+                    fallback_without_native_rf = true;
+                }
                 Err(err) if attempt < retry_limit && is_transient_error(&err) => {
                     let wait = retry_backoff_duration(attempt, &err);
                     warn!(

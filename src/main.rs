@@ -216,13 +216,12 @@ async fn run_cli(abort_signal: AbortSignal) -> Result<()> {
         WorkingMode::Cmd
     };
     setup_logger(working_mode.is_serve())?;
-    let _ctrlc_guard = if matches!(working_mode, WorkingMode::Cmd)
-        || (info_flag && !working_mode.is_serve())
-    {
-        Some(spawn_ctrlc_listener(abort_signal.clone()))
-    } else {
-        None
-    };
+    let _ctrlc_guard =
+        if matches!(working_mode, WorkingMode::Cmd) || (info_flag && !working_mode.is_serve()) {
+            Some(spawn_ctrlc_listener(abort_signal.clone()))
+        } else {
+            None
+        };
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Some(ref lang) = cli.language {
         let resolved =
@@ -897,11 +896,25 @@ async fn start_directive(
                                 &next_output,
                                 &next_tools,
                             )?;
+                            let max_rounds = config.read().max_tool_rounds;
+                            if max_rounds > 0 && tool_round + 1 >= max_rounds {
+                                return Err(coded_err(
+                                    AppExitCode::ToolFailed,
+                                    anyhow!(
+                                        "{}",
+                                        tr(
+                                            "Reached max_tool_rounds limit before producing structured output.",
+                                            "在生成结构化输出前已达到最大工具调用轮数上限 (max_tool_rounds)。"
+                                        )
+                                    ),
+                                ));
+                            }
+                            let remaining_retries = schema_retries.saturating_sub(attempt);
                             return start_directive(
                                 config,
                                 input.merge_tool_results(next_output, next_tools),
                                 code_mode,
-                                schema_retries,
+                                remaining_retries,
                                 abort_signal,
                                 tool_round + 1,
                             )

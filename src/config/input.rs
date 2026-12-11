@@ -274,6 +274,12 @@ impl Input {
                 append_system_instruction(&mut messages, &rf.prompt_instruction());
                 None
             }
+            (Some(rf @ ResponseFormat::JsonObject), None) => {
+                // OpenAI requires messages to mention "JSON" when using `response_format: json_object`,
+                // and this also primes providers that fall back from native `json_object`.
+                append_system_instruction(&mut messages, &rf.prompt_instruction());
+                Some(rf.clone())
+            }
             (Some(rf), None) => Some(rf.clone()),
             (None, _) => None,
         };
@@ -583,7 +589,7 @@ fn read_media_to_data_url(image_path: &str) -> Result<String> {
     Ok(data_url)
 }
 
-fn append_system_instruction(messages: &mut Vec<Message>, instruction: &str) {
+pub fn append_system_instruction(messages: &mut Vec<Message>, instruction: &str) {
     if let Some(first) = messages.first_mut() {
         if first.role.is_system() {
             if let MessageContent::Text(ref mut text) = first.content {

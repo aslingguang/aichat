@@ -18,7 +18,7 @@ pub use self::agent::{
 pub use self::completion::resolve_cli_completion;
 pub use self::doctor::run_doctor;
 pub use self::guide::{print_config_help, print_guide};
-pub use self::input::Input;
+pub use self::input::{append_system_instruction, Input};
 pub use self::macro_cmd::{macro_execute, Macro, MacroVariable};
 pub use self::paths::load_env_file;
 pub use self::role::{
@@ -4106,7 +4106,10 @@ impl Config {
                 .collect();
         } else if cmd == ".tools"
             && args.len() == 2
-            && matches!(args[0], "update" | "edit" | "inspect" | "test" | "delete" | "rm")
+            && matches!(
+                args[0],
+                "update" | "edit" | "inspect" | "test" | "delete" | "rm"
+            )
         {
             values = self
                 .functions

@@ -120,8 +120,8 @@ pub enum ToolInvocationKind {
         output_mode: ToolOutputMode,
     },
     DeclarativeCli {
-        decl: FunctionDeclaration,
-        meta: ToolBuildMeta,
+        decl: Box<FunctionDeclaration>,
+        meta: Box<ToolBuildMeta>,
         base_dir: Option<PathBuf>,
     },
     Agent {
@@ -239,8 +239,11 @@ async fn execute_with_feedback(
     match executor.execute(call, ctx).await {
         Ok(val) => Ok(val),
         Err(err) => {
-            if ctx.abort_signal.aborted() || !ctx.error_feedback {
+            if ctx.abort_signal.aborted() {
                 return Err(err);
+            }
+            if !ctx.error_feedback {
+                return Err(coded_err(AppExitCode::ToolFailed, err));
             }
             let err_msg = format!("{err:#}");
             if *IS_STDOUT_TERMINAL {
@@ -322,7 +325,7 @@ impl ToolSourceProvider for ScriptDirProvider {
                     batch.warnings.push(w);
                 }
                 ScriptParseOutcome::Parsed(decl) => {
-                    batch.declarations.push(decl);
+                    batch.declarations.push(*decl);
                 }
             }
         }
@@ -1011,8 +1014,8 @@ fn invocation_from_declaration(decl: &FunctionDeclaration) -> ToolInvocationKind
         ToolSource::DeclarativeCli { json_path } => {
             if let Some(meta) = decl.tool_meta.clone() {
                 return ToolInvocationKind::DeclarativeCli {
-                    decl: decl.clone(),
-                    meta,
+                    decl: Box::new(decl.clone()),
+                    meta: Box::new(meta),
                     base_dir: json_path.parent().map(Path::to_path_buf),
                 };
             }
@@ -1151,10 +1154,14 @@ fn prepare_function_process(
     Ok((cmd_name, cmd_args, temp_guard, prompt, output_mode))
 }
 
-async fn write_stdin_bytes(mut stdin: tokio::process::ChildStdin, bytes: &[u8]) -> std::io::Result<()> {
+async fn write_stdin_bytes(
+    mut stdin: tokio::process::ChildStdin,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     let mut written = 0;
     while written < bytes.len() {
-        let n = std::future::poll_fn(|cx| Pin::new(&mut stdin).poll_write(cx, &bytes[written..])).await?;
+        let n = std::future::poll_fn(|cx| Pin::new(&mut stdin).poll_write(cx, &bytes[written..]))
+            .await?;
         if n == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WriteZero,
@@ -1166,6 +1173,7 @@ async fn write_stdin_bytes(mut stdin: tokio::process::ChildStdin, bytes: &[u8]) 
     std::future::poll_fn(|cx| Pin::new(&mut stdin).poll_shutdown(cx)).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_declarative_cli_async(
     decl: &FunctionDeclaration,
     meta: &ToolBuildMeta,
@@ -1220,9 +1228,13 @@ async fn run_declarative_cli_async(
         command.stdout(Stdio::inherit());
     }
 
-    let mut child = command
-        .spawn()
-        .map_err(|err| anyhow!("Unable to run {} (tool '{}'): {err}", inv.program, decl.name))?;
+    let mut child = command.spawn().map_err(|err| {
+        anyhow!(
+            "Unable to run {} (tool '{}'): {err}",
+            inv.program,
+            decl.name
+        )
+    })?;
 
     if let Some(stdin_payload) = inv.stdin_data {
         if let Some(stdin) = child.stdin.take() {
@@ -1518,7 +1530,10 @@ pub fn is_declaration_runnable(decl: &FunctionDeclaration, search_dirs: &[PathBu
     }
 }
 
-fn build_direct_script_invocation(script_path: &Path, cmd_args: Vec<String>) -> (String, Vec<String>) {
+fn build_direct_script_invocation(
+    script_path: &Path,
+    cmd_args: Vec<String>,
+) -> (String, Vec<String>) {
     let ext = script_path
         .extension()
         .and_then(|e| e.to_str())
@@ -1699,9 +1714,11 @@ mod tests {
             error_feedback: false,
             ..ctx_feedback
         };
-        assert!(execute_with_feedback(&FailingExecutor, &call, &ctx_strict)
+        let err = execute_with_feedback(&FailingExecutor, &call, &ctx_strict)
             .await
-            .is_err());
+            .unwrap_err();
+        let (code, _) = classify_error(&err, None, crate::client::is_transient_error);
+        assert_eq!(code, AppExitCode::ToolFailed);
     }
 
     #[tokio::test]
@@ -2043,7 +2060,11 @@ mod tests {
         )
         .unwrap();
         // Broken JSON in tools/ -> must produce warning with line number, NOT crash startup
-        fs::write(tools_dir.join("broken.json"), "{\n  \"name\": \"broken\",\n  bad json\n}").unwrap();
+        fs::write(
+            tools_dir.join("broken.json"),
+            "{\n  \"name\": \"broken\",\n  bad json\n}",
+        )
+        .unwrap();
 
         // Layer 2: Optional functions.json overrides `lookup` by name, inheriting `tools/lookup.py`
         fs::write(

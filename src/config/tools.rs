@@ -281,7 +281,11 @@ impl Config {
                 if use_tools == "all" {
                     names.extend(all_names);
                 } else {
-                    for item in use_tools.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    for item in use_tools
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         if let Some(mapped) = self.mapping_tools.get(item) {
                             for target in mapped.split(',').map(str::trim).filter(|s| !s.is_empty())
                             {
@@ -418,11 +422,7 @@ impl Config {
                             .iter()
                             .map(|(k, v)| format!("{k} -> {v}"))
                             .collect();
-                        println!(
-                            "{}: {}",
-                            tr("CLI flags", "参数选项映射"),
-                            pairs.join(", ")
-                        );
+                        println!("{}: {}", tr("CLI flags", "参数选项映射"), pairs.join(", "));
                     }
                 }
             }
@@ -495,7 +495,10 @@ impl Config {
             "创建自定义脚本工具（脚本优先 — 单文件带 @tool 注释头，自动提取声明，免手写 JSON）",
         );
         let mode = localized_select(
-            tr("How do you want to create this tool?", "请选择工具创建方式："),
+            tr(
+                "How do you want to create this tool?",
+                "请选择工具创建方式：",
+            ),
             vec![opt_cli, opt_script],
         )
         .prompt()?;
@@ -557,7 +560,10 @@ impl Config {
             config.write().reload_functions()?;
             println!(
                 "✓ {} '{tool_name}'\n  {}: {}",
-                tr("Created script tool (auto-declared)", "已创建单文件脚本工具（自动提取声明）"),
+                tr(
+                    "Created script tool (auto-declared)",
+                    "已创建单文件脚本工具（自动提取声明）"
+                ),
                 tr("Script file", "脚本文件"),
                 script_path.display()
             );
@@ -811,11 +817,7 @@ impl Config {
                     edit_file(&editor, &Self::functions_file())?;
                 } else if action == opt_migrate {
                     let p = save_split_tool_declaration(&decl)?;
-                    println!(
-                        "✓ {} -> {}",
-                        tr("Migrated to", "已迁移至"),
-                        p.display()
-                    );
+                    println!("✓ {} -> {}", tr("Migrated to", "已迁移至"), p.display());
                 } else if let Some(bin_path) = resolved {
                     edit_file(&editor, &bin_path)?;
                 }
@@ -842,10 +844,7 @@ impl Config {
         if existing.is_empty() {
             bail!(
                 "{}",
-                tr(
-                    "No tools found to delete.",
-                    "当前没有可删除的工具。"
-                )
+                tr("No tools found to delete.", "当前没有可删除的工具。")
             );
         }
 
@@ -933,7 +932,8 @@ impl Config {
                 }
             }
             if bin_dir.is_dir() {
-                if let Some(bin_path) = resolve_function_binary(name, std::slice::from_ref(&bin_dir))
+                if let Some(bin_path) =
+                    resolve_function_binary(name, std::slice::from_ref(&bin_dir))
                 {
                     let _ = remove_file(&bin_path);
                 }
@@ -1199,6 +1199,7 @@ fn prompt_tool_name(name_arg: Option<&str>) -> Result<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_declarative_cli_declaration(
     tool_name: &str,
     description: &str,
@@ -1890,7 +1891,10 @@ fn prompt_optional_stdin_param(
     if params.is_empty() {
         return Ok(None);
     }
-    let none_label = tr("(none — pass all parameters via CLI args)", "（无 — 全部参数通过命令行传入）");
+    let none_label = tr(
+        "(none — pass all parameters via CLI args)",
+        "（无 — 全部参数通过命令行传入）",
+    );
     let mut options = vec![none_label.to_string()];
     let mut start_cursor = 0usize;
     for (idx, p) in params.iter().enumerate() {
@@ -1960,10 +1964,26 @@ fn pick_script_language() -> Result<ScriptLang> {
     #[cfg(windows)]
     let (options, langs) = (
         vec![
-            format!("Python (.py) {} — {}", tag(has_py), tr("recommended, cross-platform", "推荐，原生 JSON 且跨平台")),
-            format!("PowerShell (.ps1) {} — {}", tag(has_pwsh), tr("Windows built-in", "Windows 原生内置")),
-            format!("Node.js (.js) {} — {}", tag(has_node), tr("JavaScript runtime", "JavaScript 运行时")),
-            format!("Bash (.sh) {} — {}", tag(has_bash), tr("Unix / Git Bash", "Unix / Git Bash")),
+            format!(
+                "Python (.py) {} — {}",
+                tag(has_py),
+                tr("recommended, cross-platform", "推荐，原生 JSON 且跨平台")
+            ),
+            format!(
+                "PowerShell (.ps1) {} — {}",
+                tag(has_pwsh),
+                tr("Windows built-in", "Windows 原生内置")
+            ),
+            format!(
+                "Node.js (.js) {} — {}",
+                tag(has_node),
+                tr("JavaScript runtime", "JavaScript 运行时")
+            ),
+            format!(
+                "Bash (.sh) {} — {}",
+                tag(has_bash),
+                tr("Unix / Git Bash", "Unix / Git Bash")
+            ),
         ],
         vec![
             ScriptLang::Python,
@@ -1976,10 +1996,29 @@ fn pick_script_language() -> Result<ScriptLang> {
     #[cfg(not(windows))]
     let (options, langs) = (
         vec![
-            format!("Python (.py) {} — {}", tag(has_py), tr("recommended, clean JSON parsing", "推荐，原生 JSON 且易维护")),
-            format!("Bash (.sh) {} — {}", tag(has_bash), tr("lightweight Unix shell", "轻量级 Unix Shell 脚本")),
-            format!("Node.js (.js) {} — {}", tag(has_node), tr("JavaScript runtime", "JavaScript 运行时")),
-            format!("PowerShell (.ps1) {} — {}", tag(has_pwsh), tr("cross-platform pwsh", "跨平台 PowerShell")),
+            format!(
+                "Python (.py) {} — {}",
+                tag(has_py),
+                tr(
+                    "recommended, clean JSON parsing",
+                    "推荐，原生 JSON 且易维护"
+                )
+            ),
+            format!(
+                "Bash (.sh) {} — {}",
+                tag(has_bash),
+                tr("lightweight Unix shell", "轻量级 Unix Shell 脚本")
+            ),
+            format!(
+                "Node.js (.js) {} — {}",
+                tag(has_node),
+                tr("JavaScript runtime", "JavaScript 运行时")
+            ),
+            format!(
+                "PowerShell (.ps1) {} — {}",
+                tag(has_pwsh),
+                tr("cross-platform pwsh", "跨平台 PowerShell")
+            ),
         ],
         vec![
             ScriptLang::Python,
@@ -2189,7 +2228,13 @@ tag
         assert_eq!(params[5].name, "tags");
         assert_eq!(params[5].schema.type_value.as_deref(), Some("array"));
         assert_eq!(
-            params[5].schema.items.as_ref().unwrap().type_value.as_deref(),
+            params[5]
+                .schema
+                .items
+                .as_ref()
+                .unwrap()
+                .type_value
+                .as_deref(),
             Some("string")
         );
         assert_eq!(params[5].cli_flag.as_deref(), Some("-t"));
