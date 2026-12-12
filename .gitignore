@@ -3,6 +3,7 @@
 /.env
 *.log
 docs/
+AGENTS.md
 .workbuddy/
 .vscode/
 .codex/

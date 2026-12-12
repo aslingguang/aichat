@@ -1837,12 +1837,12 @@ mod tests {
 
     #[test]
     fn test_apply_tool_output_guard_truncates_utf8_safely() {
-        let input = "北京天气晴朗".to_string();
+        let input = "北京市天气晴朗".to_string();
         let kept = apply_tool_output_guard_with_limit("weather", input.clone(), Some(10));
         assert_eq!(kept, input);
 
         let cut = apply_tool_output_guard_with_limit("weather", input, Some(3));
-        assert!(cut.starts_with("北京\n...[truncated 4 chars"));
+        assert!(cut.starts_with("北京市\n...[truncated 4 chars"));
     }
 
     #[test]
@@ -2017,7 +2017,7 @@ mod tests {
         let greet_decl = funcs.find("greet").unwrap();
         let greet_out = run_llm_function_async(
             invocation_from_declaration(greet_decl),
-            json!({"name": "北京"}).to_string(),
+            json!({"name": "示例市"}).to_string(),
             HashMap::new(),
             30,
             false,
@@ -2027,7 +2027,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(greet_out.trim(), "HI:北京");
+        assert_eq!(greet_out.trim(), "HI:示例市");
 
         // Execute declarative CLI tool
         let cli_decl = funcs.find("echo_cli").unwrap();
@@ -2035,7 +2035,7 @@ mod tests {
             invocation_from_declaration(cli_decl),
             json!({
                 "province": "示例省",
-                "city": "北京",
+                "city": "示例市",
                 "indices": true,
                 "payload": "hello stdin"
             })
@@ -2051,7 +2051,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             cli_out.trim(),
-            "CLI:-p|示例省|北京|--days|3|--indices|BODY=hello stdin|CWD=work"
+            "CLI:-p|示例省|示例市|--days|3|--indices|BODY=hello stdin|CWD=work"
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);
