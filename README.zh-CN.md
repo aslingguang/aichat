@@ -306,7 +306,7 @@ echo 'source /path/to/aichat-lg/scripts/shell-integration/integration.bash' >> ~
 
 函数调用让 LLM 连接外部工具与数据源，突破模型自身能力边界，处理更广泛的任务。
 
-可搭配 [llm-functions](https://github.com/sigoden/llm-functions) 仓库使用以充分发挥该能力。
+可搭配 [llm-functions](https://github.com/aslingguang/llm-functions) 仓库使用以充分发挥该能力。
 
 #### AI 工具
 

@@ -306,7 +306,7 @@ CLI: `--rag [RAG]`, `--add-rag [RAG]`, `--update-rag [RAG]`, `--init-rag`, `--re
 
 Function calling supercharges LLMs by connecting them to external tools and data sources, enabling LLMs to go beyond their core capabilities and tackle a wider range of tasks.
 
-See [llm-functions](https://github.com/sigoden/llm-functions) to help you make the most of this feature.
+See [llm-functions](https://github.com/aslingguang/llm-functions) to help you make the most of this feature.
 
 #### AI Tools
 
